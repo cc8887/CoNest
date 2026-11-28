@@ -1,77 +1,186 @@
-# CoNest 共栖
+# # CoNest 共栖
 
-开发中。已提供网页成员注册、微信扫码自动绑定、独立个人空间、私有路由 Session、工单权限隔离、共享队列和成员定时任务；家庭共享等能力仍在开发，也不是 DeepSeek 或腾讯的官方产品。
+**Self-hosted multi-tenant AI agent hub for families and small groups — built on DeepSeek Harness.**
 
-CoNest（共栖）面向家庭和小组自托管：以 [DeepSeek Harness](https://www.deepseek.com/en/harness/) 的研究原型 [dsh-superagent](https://github.com/deepseek-ai/dsh-superagent-prototype) 为唯一的工单、Attention 与报告状态机，渠道沿用 Source 接口。宿主 `Members` 模块执行持久化身份绑定、成员私有 Session 和读写范围检查。
+English | [简体中文](README.zh-CN.md)
 
-English: CoNest is a private research fork of DSH SuperAgent with pinned Weixin member identities, private routing sessions, host-enforced task access and one shared queue. Each member is a separate tenant with a personal web interface. Web enrollment of ten members and 100 tasks are verified locally with real DSH and mock channel/model I/O. It is not an official DeepSeek or Tencent product.
+> [!NOTE]
+> **Active Pre-Release (`v0.2.0-alpha.2`)**: CoNest is an independent research fork of [DeepSeek Harness](https://www.deepseek.com/en/harness/) [`dsh-superagent`](https://github.com/deepseek-ai/dsh-superagent-prototype). Multi-tenant web enrollment, Weixin QR binding, personal portals, private routing sessions, host-enforced ticket isolation, shared queuing, and member schedules are implemented and verified locally. Shared family memory and cross-member collaboration remain under development. CoNest is **not** an official DeepSeek or Tencent product.
 
-## 现在能说明什么
+---
 
-上游原型按它自己的文档可以继续开发、测试和构建。本仓库保留它的包名 `dsh-superagent`、插件 id 和 `cordis.patch.yml`，避免改名破坏 DeepSeek Harness 的加载。继承下来的能力以原型代码和 `docs/` 为准，包括：
+## Overview
 
-- GitHub Source，以及可选的飞书（Feishu / Lark）Source
-- 按 Source 身份执行的策略门闩、Mandate 与工单（Ticket）
-- Assignment、Report、Attention（问题回到触发它的那条对话，或工单开始的对话）
-- 每个工单一个执行器 Session 和目录，以及可配置的 `prepare` 命令
-- 管理面板，以及 `<stateDir>/orchestrator.sqlite` 里的原型状态
+CoNest brings a single self-hosted AI agent runtime to households and small teams (~10 members, up to 100 queued tasks) on modest hardware such as an Intel N100 (Ubuntu WSL2 / Linux Docker) with cloud model inference.
 
-这些是上游原型的行为，不是 CoNest 已经实现的家庭隔离。
+Rather than relying on prompts to separate users, CoNest keeps `dsh-superagent` as the sole `Ticket`, `Attention`, `Report`, and `Outbox` state machine while enforcing persistent member identities, private routing sessions, and strict read/write tenant boundaries directly in the host `Members` module.
 
-## 还没有实现，不能当成已经具备
+---
 
-成员私有工单由运行时 `Members` 模块执行授权。[家庭领域骨架](src/family/index.ts) 中的共享记忆、参与者和群名单仍为设计，纯函数 `authorize` 没有被插件调用。尚未提供：
+## Key Features
 
-- 成员之间的群协作
-- 默认私有的记忆，以及必须显式记录的家庭共享
-- 私有工单的跨成员共享与参与者授权
-- 无需成员授权的后台任务，以及带预算上限的长期目标
-- 微信、WeChat Claw、iLink 的群。官方群能力尚未核实，这里不实现，也不承诺
+- **Host-Enforced Multi-Tenant Isolation** — Every member is an isolated tenant with pinned channel identities, a private routing session, and host-verified ticket access. Cross-tenant reads, attachments, stops, and reports are rejected at runtime regardless of model output.
+- **Zero-CLI Web Enrollment & Weixin QR Binding** — Admins create members in **CoNest Admin → Members & Weixin**, generating a Weixin QR code and a one-time personal access link (valid for 24 hours, persistent 30-day `HttpOnly` session). Credentials and allowlists are saved automatically without editing config files or restarting.
+- **Personal Member Portal** — Each member gets a dedicated web portal (`127.0.0.1:3089` by default, ready for HTTPS reverse proxies or TLS-enabled LAN access) to submit tasks, track progress, answer follow-up questions, stop/retry tickets, and bind channels.
+- **Dual-Model Frontstage + Shared Worker Queue** — Each member's Weixin DM runs a responsive private frontstage session (`hy4-flash` by default) for everyday chat while delegating explicit work to a shared background worker (`hy4` by default). Members can keep chatting while background tickets execute.
+- **Multi-Channel Extensibility** — Built on the upstream `Source` interface: supports Weixin DMs, GitHub, Feishu / Lark (including smart group addressing without `@`), and QQ Bot integration.
+- **Member Schedules & Durable Follow-Up Authorization** — Create and manage personal scheduled tasks in natural language via DM or the web portal, with configurable persistent authorization policies for follow-up actions.
+- **Built-In Performance Telemetry** — Admin dashboard tracks 24h / 7d sample counts, P50/P95 latency, and failure rates across chat response, TTFT, reasoning, model retries, queue wait, and delivery—without storing chat text, prompts, or member IDs.
 
-提示词不能代替隔离。上游已经要求宿主执行允许名单、规则和 Mandate；跨 Source 的“这是同一个人”在原型里只是提示词。CoNest 不能靠提示词把家庭成员隔开。
+---
 
-## 文档
+## Architecture
 
-- [架构决定](docs/conest/architecture.md)：仓库边界、提议中的内核扩展点、Source 下一步接缝
-- [多用户开发方案](docs/conest/development-plan.md)：Windows 与 WSL 部署、微信优先、约 10 人与 100 个未完成任务的设计，以及成员隔离、hy4 和分阶段验收
-- [M0 运行与验证](docs/conest/m0.md)：微信扫码与 PIN、本机私聊验证、真实 DSH 工具调用、配置与恢复
-- [微信主 Runtime 部署](docs/conest/weixin-runtime.md)：微信进入真实工单、hy4 配置、网页注册、个人空间与恢复
-- [成员定时任务](docs/conest/schedules.md)：私聊和网页用法、飞书群接入、到期及恢复规则
-- [主动跟进授权接口](docs/conest/architecture.md#主动跟进授权接口)：默认不需要逐条审批，可配置为持久化等待成员决定；尚未接入主动监听
-- [飞书智能寻址](docs/conest/architecture.md#智能寻址)：无需 @ 的群聊响应、多 Bot 配置与模型选择
-- [QQ 机器人接入](docs/conest/octop-qq.md)：QQ 开放平台配置、群聊寻址、成员边界与离线回归
-- [N100 / WSL2 现场步骤](docs/conest/n100-wsl.md)：已确认的设备信息、私有工具链安装与构建检查
-- [Docker 部署](docs/conest/docker.md)：linux/amd64 镜像、数据卷、扫码绑定与主 Runtime 启动
-- [上游来源与更新方式](docs/conest/provenance.md)：精确的上游地址、提交和工具链版本
-- [安全说明](SECURITY.md)：继承的执行权限，成员权限、网页入口与执行边界
-- 上游安装与行为文档仍从 [SETUP.md](SETUP.md) 和 [000 Philosophy](docs/000-philosophy.md) 读起。`SETUP.md` 会引导操作者创建真实账号并写入本机凭证。最初初始化未执行该流程；后续微信现场测试已由用户扫码授权。
+```mermaid
+flowchart LR
+  subgraph Channels["Member Channels"]
+    WX["Weixin DM<br/>(Pinned Owner)"]
+    WEB["Personal Web Portal<br/>(:3089)"]
+    OTH["Feishu / QQ / GitHub<br/>(Optional Sources)"]
+  end
 
-编号文档 [001](docs/001-domain.md) 到 [008](docs/008-cookbook.md) 是上游原型的领域说明，没有改写成 CoNest 的产品承诺。
+  subgraph Host["CoNest Host Boundary"]
+    MEM["Members Module<br/>Identity · Allowlist · Scope Check"]
+    RTR["Per-Member Private Router<br/>(Default: hy4-flash)"]
+  end
 
-## 开发
+  subgraph Core["DSH SuperAgent Core (SQLite)"]
+    ENG["Engine · Ticket · Attention · Outbox"]
+    WRK["Shared Worker Queue<br/>(Default: 1x hy4 worker)"]
+  end
 
-需要 Node.js `^22.19.0 || >=24`（见 `package.json` 的 `engines`）和 pnpm `11.7.0`。
+  WX --> MEM
+  WEB --> MEM
+  OTH --> MEM
+  MEM --> RTR
+  RTR -- "Direct reply" --> ENG
+  RTR -- "Delegate task" --> ENG
+  ENG --> WRK
+  WRK -- "Report / Attention" --> ENG
+  ENG -- "Scoped delivery" --> Channels
+```
 
-```sh
+> To maintain full compatibility with the DeepSeek Harness loader, this repository intentionally preserves the upstream package name (`dsh-superagent`), plugin ID, and `cordis.patch.yml`.
+
+---
+
+## Quick Start
+
+### Option 1: Docker (Recommended for Linux / N100)
+
+Pre-built `linux/amd64` images bundle Node.js, the pinned DSH runtime, and CoNest—no host Node.js or pnpm installation required.
+
+1. Download the release archive and compose assets from [Releases](https://github.com/cc8887/CoNest/releases/tag/v0.2.0-alpha.2) (or build locally), then verify and load the image:
+
+   ```bash
+   sha256sum --check SHA256SUMS
+   docker load --input conest-0.2.0-alpha.2-linux-amd64.docker.tar.gz
+   ```
+
+2. Configure your model provider credentials outside the repository:
+
+   ```bash
+   mkdir -p secrets && chmod 700 secrets
+   cp model-test.env.example secrets/model-test.env
+   chmod 600 secrets/model-test.env
+   # Edit secrets/model-test.env with your API key
+   ```
+
+3. Verify the runtime and start CoNest:
+
+   ```bash
+   docker compose run --rm conest m0 doctor
+   docker compose up -d
+   docker compose logs -f conest
+   ```
+
+4. Open the signed admin URL printed in the logs (`http://127.0.0.1:3088/?token=...`) to enter **CoNest Admin → Members & Weixin**, create a member, scan the QR code, and share the one-time personal portal link (`http://127.0.0.1:3089`).
+
+See the full [Docker Deployment Guide](docs/conest/docker.md) for HTTPS reverse-proxy setup, TLS LAN binding, upgrades, and GHCR builds.
+
+### Option 2: From Source
+
+**Prerequisites**: Node.js `^22.19.0 || >=24.0.0` and pnpm `11.7.0`.
+
+```bash
 corepack enable
 corepack prepare pnpm@11.7.0 --activate
 pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-pnpm build
 pnpm check
 ```
 
-`pnpm check` 依次做类型检查、测试和构建。测试不需要模型 API 密钥。家庭授权测试在 `tests/family-authorization.spec.ts`，随 `pnpm test` 一起跑。
+Initialize an empty member-mode state directory (disables GitHub/Feishu by default, uses 1 shared worker):
 
-`pnpm test:offline` 在本机验证个人空间、群寻址和 IM 收发接口。个人空间走真实 HTTP 和临时 SQLite，覆盖建单、追问续接、结果和成员隔离。10 个成员提交 100 张工单，在 1 张执行、99 张排队时重启 Runtime，随后重放提交并逐张核对结果。群聊使用合成事件验证 @、回复引用和无 @ 寻址。飞书、微信和 QQ 使用内存传输替身验证入站、回传和重放去重。Agent 工具调用和寻址模型输出均使用预设测试输入，运行无需聊天软件、平台凭据或模型密钥。
+```bash
+pnpm weixin:setup --web --state-dir /absolute/path/to/state
+```
 
-微信主链路复用原有 Store、Engine、Ticket、Attention 和 outbox，可禁用 GitHub。`pnpm weixin:setup --web --state-dir /absolute/state` 初始化空成员目录，默认 1 个 worker。管理员打开启动地址后直接进入 **CoNest 后台 → 成员与微信** 创建成员；系统生成二维码，扫码确认后自动保存凭证、关联成员并加入允许名单。每位成员就是一个独立租户，通过管理员交付的一次性链接进入自己的网页，可提交任务、查看结果、回复追问、停止和重试。个人页面默认监听 `127.0.0.1:3089`，DSH 管理端保留在 `127.0.0.1:3088`。原单 owner / `--members-file` 初始化保留兼容。步骤见[微信主 Runtime 文档](docs/conest/weixin-runtime.md)。
+Then install the pinned DSH CLI and start the runtime following the [Weixin Main Runtime Guide](docs/conest/weixin-runtime.md). For single-owner legacy initialization (`--credentials-file` / `--members-file`) or upstream GitHub/Feishu setup, see [SETUP.md](SETUP.md).
 
-M0 保留 `pnpm m0 model/login/weixin` 供排查连接，已完成真实 DSH/hy4 与手机收件确认；它自身不创建工单。`pnpm test:local-mock` 独立启动真实 DSH/Runtime，通过网页创建并模拟扫码绑定 10 个成员，验证 100 个工单、排队重启、私聊追问、越权拒绝及原账号回传，不需要真实凭证。`pnpm check` 覆盖全部回归、类型检查与构建。
+---
 
-目标机器是 Intel N100，已确认 Windows 11 专业版、15.8 GB 内存、WSL 2.7.14.0 与 Ubuntu WSL2/x86_64。面向约 10 人，云端推理，100 个未完成任务允许排队，单 worker 起步。成员各自绑定账号 owner；单机器人接收任意陌生人或微信群不在当前范围。N100 性能与多个真实微信绑定仍待现场验收。[`v0.2.0-alpha.2`](https://github.com/cc8887/CoNest/releases/tag/v0.2.0-alpha.2) 增加成员私有的微信前台会话，默认用 `hy4-flash` 陪聊，明确委托交给单个 `hy4` worker；Linux/amd64 镜像通过 10 租户、100 工单及 worker 执行期间三轮陪聊的 mock 验收。旧 `v0.1.0-m0.1` 仍是单 owner 版本。部署与升级按对应 Release 附件说明执行。
+## Development & Verification
 
-## 许可
+| Command | Description |
+| --- | --- |
+| `pnpm typecheck` | Run TypeScript type checks (`tsc --noEmit`). |
+| `pnpm test` | Run the full Vitest unit & integration suite (no API keys required). |
+| `pnpm build` | Build all bundles via `tsdown`. |
+| `pnpm check` | Run `typecheck`, `test`, and `build` sequentially. |
+| `pnpm test:offline` | Offline acceptance suite covering personal portals (real HTTP + SQLite), 10 members / 100 queued tickets with mid-queue restart, group addressing, and in-memory Feishu / Weixin / QQ transports. |
+| `pnpm test:local-mock` | Spins up a real local DSH runtime with mock OpenAI SSE + mock iLink I/O to verify web enrollment of 10 tenants, 100 tickets, restart recovery, concurrent frontstage chat, and cross-tenant rejection. |
+| `pnpm m0` | Diagnostic CLI (`m0 doctor`, `m0 model`, `m0 login`, `m0 weixin`) for verifying connectivity without creating tickets. |
 
-上游代码与本仓库的 [LICENSE](LICENSE) 保持 MIT，版权声明仍是 DeepSeek Harness Team（2026）。CoNest 新增文件使用同一许可证，不替换该声明。
+---
+
+## Roadmap & Current Boundaries
+
+CoNest strictly distinguishes verified runtime behavior from planned capabilities:
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Multi-tenant web enrollment & Weixin QR binding | Available | Automated credential storage, allowlists, and one-time portal links |
+| Private routing sessions & host-enforced ticket isolation | Available | Enforced in host `Members` module; tested across 10 tenants / 100 tickets |
+| Dual-model Weixin frontstage + shared worker queue | Available | `hy4-flash` frontstage + single `hy4` background worker |
+| Member scheduled tasks (DM, Web, Feishu group) | Available | Natural-language scheduling with restart recovery |
+| Feishu smart group addressing & QQ Bot | Available | Offline-verified; configurable multi-bot addressing |
+| Durable follow-up authorization interface | Available | Configurable persistent approval; proactive listeners not yet wired |
+| Family shared memory & explicit sharing controls | Planned | Domain skeleton in [`src/family/index.ts`](src/family/index.ts) not yet wired to plugins |
+| Cross-member ticket sharing & group collaboration | Planned | Not yet implemented |
+| Autonomous background goals with budgets | Planned | Not yet implemented |
+| Weixin / WeChat Claw / iLink group chats | Out of scope | Official group capabilities unverified; not implemented or promised |
+| On-device N100 & multi-account real Weixin acceptance | Pending | Verified on Linux/amd64 with mock I/O; field verification ongoing |
+
+> [!WARNING]
+> **Security Boundary**: Member mode restricts agents to host-checked ticket tools and excludes host shell/file/subagent tools in the sample profile, but the underlying DSH permission preset remains `danger-full-access` and does **not** constitute an OS sandbox. Review [SECURITY.md](SECURITY.md) before exposing portals beyond localhost.
+
+---
+
+## Documentation
+
+### CoNest Guides
+
+| Document | Topic |
+| --- | --- |
+| [Architecture Decisions](docs/conest/architecture.md) | Repo boundaries, kernel extension points, [Follow-Up Authorization](docs/conest/architecture.md#主动跟进授权接口), and [Feishu Smart Addressing](docs/conest/architecture.md#智能寻址) |
+| [Weixin Main Runtime](docs/conest/weixin-runtime.md) | Source deployment, `hy4` / `hy4-flash` setup, web enrollment, personal portals, telemetry, and recovery |
+| [Docker Deployment](docs/conest/docker.md) | `linux/amd64` container images, volumes, QR onboarding, reverse proxy, and upgrades |
+| [Member Schedules](docs/conest/schedules.md) | Personal DM/web schedules, Feishu group integration, expiration, and recovery |
+| [QQ Bot Integration](docs/conest/octop-qq.md) | QQ Open Platform setup, group addressing, member boundaries, and offline tests |
+| [Development Plan](docs/conest/development-plan.md) | Windows/WSL2 deployment plan, 10-member / 100-task design, and phased acceptance |
+| [M0 Runbook](docs/conest/m0.md) | Weixin QR/PIN diagnostics, real DSH tool call checks, and troubleshooting |
+| [N100 / WSL2 Field Notes](docs/conest/n100-wsl.md) | Confirmed hardware specs, private Node/pnpm toolchain installation, and build checks |
+| [Upstream Provenance](docs/conest/provenance.md) | Exact upstream repository, commit history, and pinned toolchain versions |
+| [Security Policy](SECURITY.md) | Inherited execution permissions, tenant boundaries, and portal hardening |
+
+### Upstream DSH SuperAgent Docs
+
+The numbered guides ([000 Philosophy](docs/000-philosophy.md), [001 Domain](docs/001-domain.md) through [008 Cookbook](docs/008-cookbook.md)) and [SETUP.md](SETUP.md) document the upstream `dsh-superagent` architecture and GitHub/Feishu workflows. They are preserved as reference for inherited capabilities rather than rewritten as CoNest product commitments.
+
+---
+
+## Upstream Attribution & License
+
+CoNest is built on [DeepSeek Harness](https://www.deepseek.com/en/harness/) [`dsh-superagent-prototype`](https://github.com/deepseek-ai/dsh-superagent-prototype).
+
+This repository remains licensed under the [MIT License](LICENSE), retaining the original copyright notice (`DeepSeek Harness Team, 2026`). All CoNest additions are released under the same MIT License. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices.
