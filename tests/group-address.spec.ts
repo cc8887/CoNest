@@ -83,7 +83,7 @@ it('uses preceding same-chat context, filters ordinary chatter and stores a succ
   expect(h.candidates()).toEqual([])
   expect(stream).toHaveBeenCalledTimes(1)
   const call = stream.mock.calls[0]![0]
-  expect(call).toMatchObject({ provider: 'test-provider', model: 'small', maxTokens: 512 })
+  expect(call).toMatchObject({ provider: 'test-provider', model: 'small', maxTokens: 1024 })
   expect(call.tools).toBeUndefined()
   const payload = JSON.stringify(call.messages)
   expect(payload).toContain('有两个方案')

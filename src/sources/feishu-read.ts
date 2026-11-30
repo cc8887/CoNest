@@ -13,7 +13,7 @@ export interface FeishuRef { triggerId: string; chatId: string; messageId: strin
 const messageId = z.string().regex(/^om_[a-zA-Z0-9_-]+$/)
 const sourceSchema = z.object({
   message_id: messageId, chat_id: z.string(), root_id: messageId.optional(), parent_id: messageId.optional(),
-  thread_id: z.string().regex(/^omt?_[a-zA-Z0-9_-]+$/).optional(), deleted: z.boolean().optional(),
+  thread_id: z.string().regex(/^omt?_[a-zA-Z0-9_-]+$/).optional(), deleted: z.boolean().optional(), updated: z.boolean().optional(),
 })
 const messageSchema = z.object({
   message_id: messageId, chat_id: z.string(), content: z.string().optional(), msg_type: z.string(),
@@ -62,6 +62,14 @@ async function sourceOf(commands: Commands, ref: FeishuRef) {
   if (!source || source.deleted) throw new Error('The source Feishu message is unavailable or deleted; retained trigger text is still readable')
   if (source.chat_id !== ref.chatId) throw new Error('Feishu source chat does not match the accepted trigger')
   return source
+}
+
+/** Revalidate live observations before using them for a proactive reply or launching work. */
+export async function feishuGroupMessagesPresent(commands: Commands, chatId: string, ids: readonly string[]): Promise<boolean> {
+  const message_ids = [...new Set(ids)].map(id => messageId.parse(id))
+  const listed = await commands.lark(['api', 'GET', '/open-apis/im/v1/messages/mget', '--params', JSON.stringify({ message_ids })])
+  const { items } = z.object({ items: z.array(sourceSchema) }).parse(listed)
+  return message_ids.every(id => items.some(message => message.message_id === id && message.chat_id === chatId && !message.deleted && !message.updated))
 }
 
 export interface FeishuPage<M> { status: string; thread_id?: string; messages: M[]; next_resource: string | null; skipped?: number }

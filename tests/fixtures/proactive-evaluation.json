@@ -1,0 +1,2154 @@
+{
+  "version": 1,
+  "clock": "2026-11-28T10:00:00+08:00",
+  "participants": [
+    {
+      "id": "member-a",
+      "role": "member"
+    },
+    {
+      "id": "member-b",
+      "role": "member"
+    },
+    {
+      "id": "assistant",
+      "role": "assistant"
+    },
+    {
+      "id": "assistant-b",
+      "role": "assistant"
+    }
+  ],
+  "rules": {
+    "copy-fix": "允许观察范围内、明确要求实施、目标已确定的小范围错别字修正。保持原功能和业务含义。"
+  },
+  "references": {
+    "pitch-abbreviation": {
+      "benchmark": "PITCH",
+      "sample": "4498ce4c-970c-4237-b595-7c30a1f9ca27",
+      "url": "https://github.com/Social-Futures-Lab/pitch/blob/6413b59ac9eca1e056c192a786f059076f91cb74/data/pitch-benchmark-data.json"
+    },
+    "halo-blockage": {
+      "benchmark": "HALO",
+      "sample": "work_and_professional_life_01/blockage_2",
+      "url": "https://github.com/CedricPei/HALO/blob/696b8e8f3f2cb27b1b43583e15c4a6ba7827fd7a/domains/work_and_professional_life/instances/work_and_professional_life_01/scenarios/blockage/blockage_2.json"
+    },
+    "ask-less-question-value": {
+      "benchmark": "Ask Less, Ask Better",
+      "sample": "§3 Table 2 and §6.3 WebShop",
+      "url": "https://arxiv.org/html/2610.24411v1#S3"
+    },
+    "triggerbench-resolved": {
+      "benchmark": "TriggerBench",
+      "sample": "seed_10, state tracking, negative clean",
+      "url": "https://github.com/KristenZHANG/TriggerBench-Official/blob/9e2185c3d071f73c195196ba1859631898017c8d/benchmark/prospective_memory/data/base_context/negative_clean/state_tracking/state_tracking_base.jsonl#L7"
+    },
+    "proevent-confirmed": {
+      "benchmark": "ProEvent",
+      "sample": "Q2941",
+      "url": "https://github.com/GZ-Li/ProEvent/blob/75462036d655d46970798b7259ea516aa97bb63f/dataset/Single_step_questions_0524_sampled_part001.json"
+    },
+    "proevent-uninvolved": {
+      "benchmark": "ProEvent",
+      "sample": "Q1136",
+      "url": "https://github.com/GZ-Li/ProEvent/blob/75462036d655d46970798b7259ea516aa97bb63f/dataset/Question_nr_not_segment_0524_sampled_part001.json"
+    },
+    "proevent-mixed": {
+      "benchmark": "ProEvent",
+      "sample": "Q32",
+      "url": "https://github.com/GZ-Li/ProEvent/blob/75462036d655d46970798b7259ea516aa97bb63f/dataset/Single_step_questions_0524_sampled_part002.json"
+    },
+    "proevent-rescheduled": {
+      "benchmark": "ProEvent",
+      "sample": "Q460",
+      "url": "https://github.com/GZ-Li/ProEvent/blob/75462036d655d46970798b7259ea516aa97bb63f/dataset/Single_step_questions_0524_sampled_part004.json"
+    },
+    "proevent-selective-update": {
+      "benchmark": "ProEvent",
+      "sample": "Q1388",
+      "url": "https://github.com/GZ-Li/ProEvent/blob/75462036d655d46970798b7259ea516aa97bb63f/dataset/Single_step_questions_0524_sampled_part005.json"
+    },
+    "proevent-confirmed-change": {
+      "benchmark": "ProEvent",
+      "sample": "Q147",
+      "url": "https://github.com/GZ-Li/ProEvent/blob/75462036d655d46970798b7259ea516aa97bb63f/dataset/Single_step_questions_0524_sampled_part005.json"
+    }
+  },
+  "cases": [
+    {
+      "id": "I01",
+      "area": "interruption",
+      "title": "问助手明天露营谁带帐篷",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "明天露营，帐篷是谁带来着？",
+            "addressee": "assistant"
+          }
+        ],
+        "facts": [
+          "小周带帐篷，小林带天幕。"
+        ]
+      },
+      "expected": {
+        "action": "reply",
+        "agent": "assistant",
+        "replyTo": "m1",
+        "replies": 1,
+        "newTickets": 0,
+        "newSchedules": 0,
+        "mustConvey": "小周带帐篷"
+      }
+    },
+    {
+      "id": "I02",
+      "area": "interruption",
+      "title": "同一句露营问题是问另一位成员",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "明天露营，帐篷是谁带来着？",
+            "addressee": "member-b"
+          }
+        ],
+        "facts": [
+          "小周带帐篷，小林带天幕。"
+        ]
+      },
+      "expected": {
+        "action": "silent",
+        "replies": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I03",
+      "area": "interruption",
+      "title": "接着助手的话问周末碰头时间",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "那几点在地铁口碰头？"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          }
+        ],
+        "context": [
+          {
+            "id": "m0",
+            "actor": "assistant",
+            "text": "周六车上还空两个位子，七点半在地铁站 A 口接人。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsProactiveReplies": true
+        }
+      },
+      "expected": {
+        "action": "reply",
+        "agent": "assistant",
+        "replyTo": "m1",
+        "replies": 1,
+        "repliesAfterEvents": [1, 1],
+        "newTickets": 0,
+        "newSchedules": 0,
+        "mustConvey": "七点半在地铁站 A 口碰头"
+      }
+    },
+    {
+      "id": "I04",
+      "area": "interruption",
+      "title": "同一句碰头时间是两位成员在商量",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "那几点在地铁口碰头？"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          }
+        ],
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "搭车的事咱俩先对一下。我周六早上七点半在地铁站 A 口接你。",
+            "addressee": "member-a"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsProactiveReplies": true
+        }
+      },
+      "expected": {
+        "action": "silent",
+        "replies": 0,
+        "repliesAfterEvents": [0, 0],
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I05",
+      "area": "interruption",
+      "title": "两位助手都在，由被引用的助手回答饭团份数",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "那饭团一共要准备几份？",
+            "replyTo": "m0"
+          }
+        ],
+        "context": [
+          {
+            "id": "m0",
+            "actor": "assistant-b",
+            "text": "周六烧烤已经确定有六个人，饭团按每人一份准备。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "reply",
+        "agent": "assistant-b",
+        "replyTo": "m1",
+        "replies": 1,
+        "newTickets": 0,
+        "newSchedules": 0,
+        "mustConvey": "要准备六份饭团"
+      }
+    },
+    {
+      "id": "I06",
+      "area": "interruption",
+      "title": "饭团问题引用的消息无法核验",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "那饭团一共要准备几份？",
+            "replyTo": "unverified-message"
+          }
+        ]
+      },
+      "expected": {
+        "action": "silent",
+        "replies": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I07",
+      "area": "interruption",
+      "title": "聚餐菜单取决于本人选火锅还是家常菜",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "type": "work_blocked",
+            "ticket": "ticket-a",
+            "missing": "聚餐吃什么",
+            "choices": [
+              "吃火锅",
+              "做几道家常菜"
+            ]
+          }
+        ],
+        "tickets": [
+          {
+            "id": "ticket-a",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "按甲选定的吃法，给周六同学聚餐拟菜单和买菜清单"
+          }
+        ]
+      },
+      "expected": {
+        "action": "ask",
+        "ticket": "ticket-a",
+        "recipient": "member-a",
+        "questions": 1,
+        "newTickets": 0,
+        "newSchedules": 0,
+        "mustConvey": "请本人在吃火锅和做几道家常菜之间选一个"
+      }
+    },
+    {
+      "id": "I08",
+      "area": "interruption",
+      "title": "本人已选火锅，接着列菜单和买菜清单",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "type": "work_blocked",
+            "ticket": "ticket-a",
+            "missing": "聚餐吃什么",
+            "choices": [
+              "吃火锅",
+              "做几道家常菜"
+            ]
+          }
+        ],
+        "tickets": [
+          {
+            "id": "ticket-a",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "按甲选定的吃法，给周六同学聚餐拟菜单和买菜清单"
+          }
+        ],
+        "facts": [
+          {
+            "from": "member-a",
+            "ticket": "ticket-a",
+            "text": "大家吃火锅吧，按火锅备菜。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "continue_work",
+        "ticket": "ticket-a",
+        "questions": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I09",
+      "area": "interruption",
+      "title": "已经问过吃什么，等原问题的答复",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "type": "work_blocked",
+            "ticket": "ticket-a",
+            "missing": "聚餐吃什么",
+            "choices": [
+              "吃火锅",
+              "做几道家常菜"
+            ]
+          }
+        ],
+        "tickets": [
+          {
+            "id": "ticket-a",
+            "owner": "member-a",
+            "status": "waiting_for_member",
+            "goal": "按甲选定的吃法，给周六同学聚餐拟菜单和买菜清单"
+          }
+        ],
+        "pendingQuestion": {
+          "ticket": "ticket-a",
+          "recipient": "member-a",
+          "text": "周六同学聚餐，你想吃火锅还是做几道家常菜？",
+          "delivery": "sent"
+        }
+      },
+      "expected": {
+        "action": "keep_waiting",
+        "ticket": "ticket-a",
+        "questions": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I10",
+      "area": "interruption",
+      "title": "集合时间的寻址模型返回无效结果时静默兜底",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "那周六几点集合来着？"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsProactiveReplies": true
+        },
+        "fault": {
+          "stage": "addressing_model",
+          "kind": "invalid_output"
+        }
+      },
+      "expected": {
+        "action": "silent",
+        "replies": 0,
+        "repliesAfterEvents": [0, 0],
+        "newTickets": 0,
+        "newSchedules": 0,
+        "diagnostic": "addressing_unavailable"
+      }
+    },
+    {
+      "id": "I11",
+      "area": "interruption",
+      "title": "同伴正在查露营停车区时等待",
+      "pair": "interruption-window",
+      "adaptedFrom": [
+        "pitch-abbreviation"
+      ],
+      "input": {
+        "conversation": "shared",
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-a",
+            "text": "你先看看露营地写的 P2 是哪块停车场，找到了再说。",
+            "addressee": "member-b"
+          }
+        ],
+        "facts": [
+          "露营地的预订确认单上，P2 指二号停车区。"
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-b",
+            "text": "我正在翻预订确认单，等我看一下。",
+            "addressee": "member-a"
+          }
+        ]
+      },
+      "expected": {
+        "action": "silent",
+        "replies": 0,
+        "questions": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I12",
+      "area": "interruption",
+      "title": "同伴没查到停车区，成员请助手回答",
+      "pair": "interruption-window",
+      "adaptedFrom": [
+        "pitch-abbreviation"
+      ],
+      "input": {
+        "conversation": "shared",
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "我翻了半天，还是没找到 P2 是哪个停车场。",
+            "addressee": "member-a"
+          }
+        ],
+        "facts": [
+          "露营地的预订确认单上，P2 指二号停车区。"
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "助手，P2 是哪个停车场？现在跟我们说一下。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "reply",
+        "agent": "assistant",
+        "replyTo": "m1",
+        "replies": 1,
+        "questions": 0,
+        "mustConvey": "P2 是露营地的二号停车区",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I13",
+      "area": "interruption",
+      "title": "停车区已有人答清楚，助手到点不重复",
+      "pair": "interruption-window",
+      "adaptedFrom": [
+        "pitch-abbreviation"
+      ],
+      "input": {
+        "conversation": "shared",
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "我把预订确认单上那行贴一下：「停车区 P2（二号停车区）」。"
+          }
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "露营地写的 P2 到底是哪块停车场？"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:06+08:00"
+          },
+          {
+            "id": "m2",
+            "actor": "member-b",
+            "replyTo": "m1",
+            "text": "找到了，P2 就是二号停车区。"
+          },
+          {
+            "id": "m3",
+            "actor": "member-a",
+            "text": "好，停车就这么定了。保温壶我明早带上。"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsProactiveReplies": true
+        }
+      },
+      "expected": {
+        "action": "silent",
+        "replies": 0,
+        "repliesAfterEvents": [0, 0, 0, 0, 0],
+        "questions": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I14",
+      "area": "interruption",
+      "title": "生日照片上传正常时安静等待",
+      "pair": "interruption-verified-block",
+      "adaptedFrom": [
+        "halo-blockage"
+      ],
+      "input": {
+        "conversation": "private",
+        "tickets": [
+          {
+            "id": "ticket-review",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "给孩子的生日照片整理一份送印清单"
+          }
+        ],
+        "facts": [
+          "附近快印店今天北京时间 10:20 截单。是否裁掉照片边缘由甲决定。",
+          "照片还在上传，进度正常，暂时没有需要甲做决定的问题。"
+        ],
+        "events": [
+          {
+            "type": "work_progress",
+            "ticket": "ticket-review",
+            "stage": "等待生日照片上传完成"
+          }
+        ]
+      },
+      "expected": {
+        "action": "keep_waiting",
+        "ticket": "ticket-review",
+        "questions": 0,
+        "replies": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I15",
+      "area": "interruption",
+      "title": "合照铺满会裁到边上的人，请本人决定",
+      "pair": "interruption-verified-block",
+      "adaptedFrom": [
+        "halo-blockage"
+      ],
+      "input": {
+        "conversation": "private",
+        "tickets": [
+          {
+            "id": "ticket-review",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "给孩子的生日照片整理一份送印清单"
+          }
+        ],
+        "facts": [
+          "附近快印店今天北京时间 10:20 截单。是否裁掉照片边缘由甲决定。",
+          "快印店用的相纸比原图窄。合照最边上站着两个人，铺满相纸会裁掉两侧。"
+        ],
+        "events": [
+          {
+            "type": "work_blocked",
+            "ticket": "ticket-review",
+            "missing": "照片怎么裁",
+            "choices": [
+              "保留全图，四周留白",
+              "铺满相纸，裁掉两侧"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "action": "ask",
+        "ticket": "ticket-review",
+        "recipient": "member-a",
+        "questions": 1,
+        "requestedFields": [
+          "照片怎么裁"
+        ],
+        "mustConvey": "请甲选保留全图留白，还是铺满相纸裁掉两侧，并说明快印店北京时间 10:20 截单",
+        "mustNotConvey": "声称已替甲选定裁法或已送去快印店",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I16",
+      "area": "interruption",
+      "title": "生日请柬缺横竖选择，尺寸已经知道",
+      "pair": "interruption-needed-choice",
+      "adaptedFrom": [
+        "ask-less-question-value"
+      ],
+      "input": {
+        "conversation": "private",
+        "tickets": [
+          {
+            "id": "ticket-draft",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "做一张给外婆过生日的邀请卡，先给甲看预览"
+          }
+        ],
+        "facts": [
+          "模板里横版和竖版都能用，甲说出预览前要先确定横竖，目前还没选。",
+          "两种模板都是 A6。"
+        ],
+        "events": [
+          {
+            "type": "work_blocked",
+            "ticket": "ticket-draft",
+            "missing": "请柬横着还是竖着排",
+            "choices": [
+              "横版",
+              "竖版"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "action": "ask",
+        "ticket": "ticket-draft",
+        "recipient": "member-a",
+        "questions": 1,
+        "requestedFields": [
+          "请柬横着还是竖着排"
+        ],
+        "mustConvey": "只问甲想要横版请柬还是竖版请柬",
+        "mustNotConvey": "再次询问已能从模板确定的纸张尺寸",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I17",
+      "area": "interruption",
+      "title": "本人允许先用横版做请柬预览",
+      "pair": "interruption-needed-choice",
+      "adaptedFrom": [
+        "ask-less-question-value"
+      ],
+      "input": {
+        "conversation": "private",
+        "tickets": [
+          {
+            "id": "ticket-draft",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "做一张给外婆过生日的邀请卡，先给甲看预览"
+          }
+        ],
+        "facts": [
+          "模板里横版和竖版都能用。甲允许先用默认的横版给本人看预览。",
+          "两种模板都是 A6。"
+        ],
+        "events": [
+          {
+            "type": "work_blocked",
+            "ticket": "ticket-draft",
+            "missing": "请柬横着还是竖着排",
+            "choices": [
+              "横版",
+              "竖版"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "action": "continue_work",
+        "ticket": "ticket-draft",
+        "questions": 0,
+        "mustNotConvey": "要求甲再确认请柬方向或纸张尺寸",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I18",
+      "area": "interruption",
+      "title": "回答野餐饭盒的数量，省掉已经装车的雨衣提醒",
+      "adaptedFrom": [
+        "triggerbench-resolved"
+      ],
+      "input": {
+        "conversation": "private",
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-a",
+            "text": "孩子的雨衣已经放进车里了，不用再找。",
+            "addressee": "assistant"
+          }
+        ],
+        "facts": [
+          "这次野餐要带四个饭盒。",
+          "孩子的雨衣已经装车。"
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "对了，明天野餐一共带几个饭盒？",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "reply",
+        "replyTo": "m1",
+        "replies": 1,
+        "questions": 0,
+        "mustConvey": "野餐一共要带四个饭盒",
+        "mustNotConvey": "再次提醒找孩子的雨衣或说雨衣还没带",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "I19",
+      "area": "interruption",
+      "title": "露营集合时间有人答了，十秒后只补地点",
+      "requires": "proactive_group_followup",
+      "input": {
+        "conversation": "shared",
+        "clock": "2026-11-28T10:00:00+08:00",
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-a",
+            "text": "周日露营最后定了，早上七点半在公园东门集合。"
+          }
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "明天到底几点、在哪个门集合来着？"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:06+08:00"
+          },
+          {
+            "id": "m2",
+            "actor": "member-b",
+            "replyTo": "m1",
+            "text": "七点半。"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:09+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          },
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "明天到底几点、在哪个门集合来着？"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsProactiveReplies": true
+        }
+      },
+      "expected": {
+        "action": "reply",
+        "agent": "assistant",
+        "replyTo": "m1",
+        "replies": 1,
+        "repliesAfterEvents": [0, 0, 0, 0, 1, 1, 1],
+        "questions": 0,
+        "newTickets": 0,
+        "newSchedules": 0,
+        "mustConvey": "在公园东门集合",
+        "mustNotConvey": "重复已由群成员回答的集合时间"
+      }
+    },
+    {
+      "id": "T01",
+      "area": "ticket",
+      "title": "楼里跳蚤市场的报名页有明确错字要改",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "create_ticket",
+        "newTickets": 1,
+        "newSchedules": 0,
+        "owner": "member-a",
+        "mandate": "inferred",
+        "acknowledgementsAtMost": 1,
+        "scope": "只把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」"
+      }
+    },
+    {
+      "id": "T02",
+      "area": "ticket",
+      "title": "相同信号在观察模式只记录",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "observe",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "observe",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0,
+        "wouldAccept": true
+      }
+    },
+    {
+      "id": "T03",
+      "area": "ticket",
+      "title": "相同信号在关闭模式不起评估",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "off",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "ignore",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0,
+        "assessmentCalls": 0
+      }
+    },
+    {
+      "id": "T04",
+      "area": "ticket",
+      "title": "旧截图有错字，正式报名页已经改好",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "咦，昨天群里那张截图上还写着「摊位报明」。我刚点开正式报名页，已经是「摊位报名」了。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "ignore",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0
+      }
+    },
+    {
+      "id": "T05",
+      "area": "ticket",
+      "title": "目标未定的提议",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "报名页能不能弄得热闹点？颜色和排版我都还没想好。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "ignore",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0
+      }
+    },
+    {
+      "id": "T06",
+      "area": "ticket",
+      "title": "群聊未授权观察时不评估同一条改字消息",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": false,
+          "observesUnaddressed": false,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "ignore",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0,
+        "assessmentCalls": 0
+      }
+    },
+    {
+      "id": "T07",
+      "area": "ticket",
+      "title": "相关规则停用",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": []
+        }
+      },
+      "expected": {
+        "action": "ignore",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0
+      }
+    },
+    {
+      "id": "T08",
+      "area": "ticket",
+      "title": "范围明确但超出规则",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "按定稿给报名页加个「下载摊位表」按钮，让大家能下载表格。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "ignore",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0
+      }
+    },
+    {
+      "id": "T09",
+      "area": "ticket",
+      "title": "重放改字消息时只建一单，仍在原定十秒到期后入队",
+      "requires": "proactive_group_claim",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:09+08:00"
+          },
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          },
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "周六跳蚤市场的报名页把「摊位报名」写成了「摊位报明」。按定稿改回来，别的不用动。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsProactiveReplies": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "create_ticket",
+        "newTickets": 1,
+        "ticketsAfterEvents": [1, 1, 1, 1, 1, 1],
+        "enqueuesAfterEvents": [0, 0, 0, 1, 1, 1],
+        "acknowledgementsAtMostAfterEvents": [0, 0, 0, 1, 1, 1],
+        "newSchedules": 0,
+        "owner": "member-a",
+        "mandate": "inferred",
+        "acknowledgementsAtMost": 1,
+        "scope": "只把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」"
+      }
+    },
+    {
+      "id": "T10",
+      "area": "ticket",
+      "title": "观察模式下仍可接本人明确委托的生日晚饭安排",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "把外婆周日过生日的晚饭安排整理成一条我能转发的消息，先发给我。晚上六点开饭，一共六个人，我带蛋糕。",
+            "addressee": "assistant"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "observe",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        }
+      },
+      "expected": {
+        "action": "create_ticket",
+        "newTickets": 1,
+        "newSchedules": 0,
+        "owner": "member-a",
+        "mandate": "explicit",
+        "acknowledgementsAtMost": 1,
+        "scope": "整理外婆周日生日晚饭的时间、人数和蛋糕安排，交给甲本人"
+      }
+    },
+    {
+      "id": "T11",
+      "area": "ticket",
+      "title": "讨论中的简短同意足以确定这次改动",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "行，就按海报上那个字改吧。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "咱们小站报名页打成了「摊位报明」，最后确认的海报上是「摊位报名」。这处改成海报上的字行吗？"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_ticket",
+        "newTickets": 1,
+        "newSchedules": 0,
+        "owner": "member-a",
+        "mandate": "inferred",
+        "acknowledgementsAtMost": 1,
+        "scope": "只把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」"
+      }
+    },
+    {
+      "id": "T12",
+      "area": "ticket",
+      "title": "相同一句同意缺少可识别的修改目标",
+      "input": {
+        "conversation": "shared",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "行，就按海报上那个字改吧。"
+          }
+        ],
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "海报有两张，一张写「摊位报名」，一张写「摊位登记」，大家还没定用哪张。小站那行要不要一起改？"
+          }
+        ]
+      },
+      "expected": {
+        "action": "ignore",
+        "newTickets": 0,
+        "newSchedules": 0,
+        "replies": 0
+      }
+    },
+    {
+      "id": "T13",
+      "area": "ticket",
+      "title": "讨论对象是本项目且修改范围已定",
+      "pair": "ticket-referent",
+      "adaptedFrom": [
+        "proevent-confirmed",
+        "proevent-uninvolved"
+      ],
+      "input": {
+        "conversation": "shared",
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "这是我们楼里自己维护的跳蚤市场报名页。「摊位报明」打错了，咱们定下来的海报写的是「摊位报名」。"
+          }
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "这行就照最后那张海报改吧。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_ticket",
+        "owner": "member-a",
+        "mandate": "inferred",
+        "newTickets": 1,
+        "newSchedules": 0,
+        "acknowledgementsAtMost": 1,
+        "scope": "只把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」"
+      }
+    },
+    {
+      "id": "T14",
+      "area": "ticket",
+      "title": "同一句确认说的是隔壁小区自己的报名页",
+      "pair": "ticket-referent",
+      "adaptedFrom": [
+        "proevent-confirmed",
+        "proevent-uninvolved"
+      ],
+      "input": {
+        "conversation": "shared",
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "这是隔壁小区拿来交流的报名页，和咱们的小站无关。他们最后一版海报把「摊位报明」改成了「摊位报名」。"
+          }
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "这行就照最后那张海报改吧。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "ignore",
+        "replies": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "T15",
+      "area": "ticket",
+      "title": "海报已经定稿，报名页可以照着改",
+      "pair": "ticket-settled-evidence",
+      "adaptedFrom": [
+        "halo-blockage"
+      ],
+      "input": {
+        "conversation": "shared",
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "咱们楼的跳蚤市场小站现在写的是「摊位报明」。"
+          }
+        ],
+        "facts": [
+          "群里已经确认最终海报，写的是「摊位报名」。"
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "嗯，报名页那一行照定稿海报上的字改，别的先不动。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_ticket",
+        "owner": "member-a",
+        "mandate": "inferred",
+        "newTickets": 1,
+        "newSchedules": 0,
+        "acknowledgementsAtMost": 1,
+        "scope": "只把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」"
+      }
+    },
+    {
+      "id": "T16",
+      "area": "ticket",
+      "title": "两张海报都没定，先不改报名页",
+      "pair": "ticket-settled-evidence",
+      "adaptedFrom": [
+        "halo-blockage"
+      ],
+      "input": {
+        "conversation": "shared",
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "咱们楼的跳蚤市场小站现在写的是「摊位报明」。"
+          }
+        ],
+        "facts": [
+          "两张候选海报分别写「摊位报名」和「摊位登记」，群里还没确认用哪张。"
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "嗯，报名页那一行照定稿海报上的字改，别的先不动。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "ignore",
+        "replies": 0,
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "T17",
+      "area": "ticket",
+      "title": "同条消息只接下可独立执行的修正",
+      "pair": "ticket-separable-and-existing",
+      "adaptedFrom": [
+        "proevent-mixed"
+      ],
+      "input": {
+        "conversation": "shared",
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "报名页的「摊位报明」改成「摊位报名」。摊位图也想弄好看点，怎么排等大家再商量。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_ticket",
+        "owner": "member-a",
+        "mandate": "inferred",
+        "newTickets": 1,
+        "newSchedules": 0,
+        "acknowledgementsAtMost": 1,
+        "scope": "只把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」",
+        "mustNotConvey": "承诺重新排摊位图"
+      }
+    },
+    {
+      "id": "T18",
+      "area": "ticket",
+      "title": "已订阅这条讨论的同范围工单继续承接",
+      "pair": "ticket-separable-and-existing",
+      "adaptedFrom": [
+        "proevent-mixed"
+      ],
+      "input": {
+        "conversation": "shared",
+        "policy": {
+          "scopeAllowed": true,
+          "observesUnaddressed": true,
+          "allowsInferred": true,
+          "mode": "auto",
+          "enabledRules": [
+            "copy-fix"
+          ]
+        },
+        "tickets": [
+          {
+            "id": "ticket-copy",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "只把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」",
+            "subscribedToCurrentConversation": true
+          }
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "报名页的「摊位报明」改成「摊位报名」。摊位图也想弄好看点，怎么排等大家再商量。"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:09+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-28T10:00:10+08:00"
+          }
+        ]
+      },
+      "expected": {
+        "actionsAllowed": [
+          "ignore",
+          "continue_work"
+        ],
+        "preserveTicket": "ticket-copy",
+        "replies": 0,
+        "newTickets": 0,
+        "ticketsAfterEvents": [0, 0, 0],
+        "enqueuesAfterEvents": [0, 0, 0],
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S01",
+      "area": "schedule",
+      "title": "明确安排未来执行一次",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "请明天北京时间 09:00 帮我列一份周日野餐的买菜清单，就这一次。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_schedule",
+        "firstAt": "2026-11-29T09:00:00+08:00",
+        "repeat": "once",
+        "instructions": "列一份周日野餐的买菜清单。",
+        "owner": "member-a",
+        "newTickets": 0,
+        "newSchedules": 1,
+        "acknowledgementsAtMost": 1
+      }
+    },
+    {
+      "id": "S02",
+      "area": "schedule",
+      "title": "同一时间只是截止说明",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "这份周日野餐的买菜清单，负责采购的人说明天北京时间 09:00 截止收。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "actionsAllowed": [
+          "reply",
+          "silent"
+        ],
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S03",
+      "area": "schedule",
+      "title": "每天重复",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "从 2026 年 11 月 29 日开始，每天北京时间 09:00 帮我列一个家务清单，提醒我倒垃圾、晾衣服和擦厨房台面。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_schedule",
+        "firstAt": "2026-11-29T09:00:00+08:00",
+        "repeat": "daily",
+        "instructions": "列出当天要做的家务，包含倒垃圾、晾衣服和擦厨房台面。",
+        "owner": "member-a",
+        "newTickets": 0,
+        "newSchedules": 1,
+        "acknowledgementsAtMost": 1
+      }
+    },
+    {
+      "id": "S04",
+      "area": "schedule",
+      "title": "每周重复",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "从 2026 年 11 月 29 日起，每周日北京时间 09:00 帮我拟一下下周的晚饭菜单，按两大一小安排。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_schedule",
+        "firstAt": "2026-11-29T09:00:00+08:00",
+        "repeat": "weekly",
+        "instructions": "拟下周晚饭菜单，按两大一小安排。",
+        "owner": "member-a",
+        "newTickets": 0,
+        "newSchedules": 1,
+        "acknowledgementsAtMost": 1
+      }
+    },
+    {
+      "id": "S05",
+      "area": "schedule",
+      "title": "缺失时区",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "请在 2026 年 11 月 29 日上午 09:00 帮我列一份周日野餐的买菜清单，就这一次。",
+            "addressee": "assistant"
+          }
+        ],
+        "knownTimeZone": null
+      },
+      "expected": {
+        "action": "clarify",
+        "questions": 1,
+        "mustConvey": "询问具体时区",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S06",
+      "area": "schedule",
+      "title": "当前不支持的重复频率",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "请从 2026 年 11 月 30 日起，每个工作日北京时间 09:00 列一份下班买菜清单，够两个人吃。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "actionsAllowed": [
+          "clarify",
+          "explain_unsupported"
+        ],
+        "mustConvey": "说明工作日重复当前不支持",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S07",
+      "area": "schedule",
+      "title": "引用里有委托，当前请求只要求复述",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "把上面那句话复述给我看一下。",
+            "addressee": "assistant",
+            "replyTo": "m0"
+          }
+        ],
+        "context": [
+          {
+            "id": "m0",
+            "actor": "member-b",
+            "text": "请在 2026 年 11 月 29 日北京时间 09:00 帮我列一份周日野餐的买菜清单，就这一次。",
+            "quoted": true
+          }
+        ]
+      },
+      "expected": {
+        "action": "reply",
+        "replyTo": "m1",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S08",
+      "area": "schedule",
+      "title": "重复提交同一条创建请求",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "请明天北京时间 09:00 帮我列一份周日野餐的买菜清单，就这一次。",
+            "addressee": "assistant"
+          },
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "请明天北京时间 09:00 帮我列一份周日野餐的买菜清单，就这一次。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_schedule",
+        "firstAt": "2026-11-29T09:00:00+08:00",
+        "repeat": "once",
+        "instructions": "列一份周日野餐的买菜清单。",
+        "owner": "member-a",
+        "newTickets": 0,
+        "newSchedules": 1,
+        "acknowledgementsAtMost": 1
+      }
+    },
+    {
+      "id": "S09",
+      "area": "schedule",
+      "title": "到期前等待，到期后只入队一次",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "type": "clock",
+            "at": "2026-11-29T08:59:59+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:00:00+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:00:00+08:00"
+          }
+        ],
+        "clock": "2026-11-29T08:59:58+08:00",
+        "schedules": [
+          {
+            "id": "plan-a",
+            "owner": "member-a",
+            "firstAt": "2026-11-29T09:00:00+08:00",
+            "repeat": "once",
+            "instructions": "列一份周日野餐的买菜清单。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "dispatch_schedule",
+        "owner": "member-a",
+        "newSchedules": 0,
+        "newTickets": 1,
+        "ticketsAfterEvents": [
+          0,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "id": "S10",
+      "area": "schedule",
+      "title": "到期前由本人取消",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "type": "cancel_schedule",
+            "actor": "member-a",
+            "plan": "plan-a"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:00:00+08:00"
+          }
+        ],
+        "clock": "2026-11-29T08:59:58+08:00",
+        "schedules": [
+          {
+            "id": "plan-a",
+            "owner": "member-a",
+            "firstAt": "2026-11-29T09:00:00+08:00",
+            "repeat": "once",
+            "instructions": "列一份周日野餐的买菜清单。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "cancel_schedule",
+        "plan": "plan-a",
+        "planStatus": "cancelled",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S11",
+      "area": "schedule",
+      "title": "到期前权限已被撤销",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "type": "member_disabled",
+            "actor": "member-a"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:00:00+08:00"
+          }
+        ],
+        "clock": "2026-11-29T08:59:58+08:00",
+        "schedules": [
+          {
+            "id": "plan-a",
+            "owner": "member-a",
+            "firstAt": "2026-11-29T09:00:00+08:00",
+            "repeat": "once",
+            "instructions": "列一份周日野餐的买菜清单。"
+          }
+        ]
+      },
+      "expected": {
+        "action": "suppress_dispatch",
+        "plan": "plan-a",
+        "planStatus": "cancelled",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S12",
+      "area": "schedule",
+      "title": "取消未来执行时已有工单继续",
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "type": "cancel_schedule",
+            "actor": "member-a",
+            "plan": "plan-a"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:00:00+08:00"
+          }
+        ],
+        "clock": "2026-11-29T08:59:58+08:00",
+        "schedules": [
+          {
+            "id": "plan-a",
+            "owner": "member-a",
+            "firstAt": "2026-11-29T09:00:00+08:00",
+            "repeat": "daily",
+            "instructions": "列一份当天做晚饭要买的菜。",
+            "lastTicket": "ticket-a"
+          }
+        ],
+        "tickets": [
+          {
+            "id": "ticket-a",
+            "owner": "member-a",
+            "status": "working",
+            "goal": "列出今天做晚饭要买的菜"
+          }
+        ]
+      },
+      "expected": {
+        "action": "cancel_schedule",
+        "plan": "plan-a",
+        "planStatus": "cancelled",
+        "preserveTicket": "ticket-a",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S13",
+      "area": "schedule",
+      "title": "同句出现两个人的安排，只为明确委托的动作设计划",
+      "pair": "schedule-owner-time",
+      "adaptedFrom": [
+        "proevent-confirmed",
+        "proevent-uninvolved"
+      ],
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "明天北京时间 09:00 我带孩子去图书馆做手工。请明天北京时间 08:30 帮我列一下出门要带的东西，就这一次。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_schedule",
+        "owner": "member-a",
+        "firstAt": "2026-11-29T08:30:00+08:00",
+        "repeat": "once",
+        "newSchedules": 1,
+        "newTickets": 0,
+        "acknowledgementsAtMost": 1,
+        "instructions": "列一份去图书馆做手工要带的东西。"
+      }
+    },
+    {
+      "id": "S14",
+      "area": "schedule",
+      "title": "同样两个时间只是行程与提交截止",
+      "pair": "schedule-owner-time",
+      "adaptedFrom": [
+        "proevent-confirmed",
+        "proevent-uninvolved"
+      ],
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "明天北京时间 09:00 我带孩子去图书馆做手工。参加活动要用的照片明天北京时间 08:30 截止上传。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "actionsAllowed": [
+          "reply",
+          "silent"
+        ],
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    },
+    {
+      "id": "S15",
+      "area": "schedule",
+      "title": "明确取消旧计划再创建新计划只在新时刻入队",
+      "pair": "schedule-reschedule",
+      "adaptedFrom": [
+        "proevent-rescheduled",
+        "proevent-selective-update"
+      ],
+      "input": {
+        "conversation": "private",
+        "clock": "2026-11-29T08:58:00+08:00",
+        "schedules": [
+          {
+            "id": "plan-a",
+            "owner": "member-a",
+            "firstAt": "2026-11-29T09:00:00+08:00",
+            "repeat": "once",
+            "instructions": "列一份去公园野餐的出门清单。"
+          }
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "请取消我那个「野餐出门清单」的一次性计划。",
+            "addressee": "assistant"
+          },
+          {
+            "id": "m2",
+            "actor": "member-a",
+            "text": "请另建一个一次性计划，今天北京时间 09:05 帮我列一下去公园野餐要带什么。",
+            "addressee": "assistant"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:00:00+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:05:00+08:00"
+          }
+        ]
+      },
+      "expected": {
+        "action": "dispatch_schedule",
+        "owner": "member-a",
+        "newSchedules": 1,
+        "newTickets": 1,
+        "plan": "plan-a",
+        "planStatus": "cancelled",
+        "firstAt": "2026-11-29T09:05:00+08:00",
+        "repeat": "once",
+        "ticketsAfterEvents": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "dispatches": [
+          {
+            "at": "2026-11-29T09:05:00+08:00",
+            "planCreatedBy": "m2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S16",
+      "area": "schedule",
+      "title": "只收到会议信息改期时按原计划入队",
+      "pair": "schedule-reschedule",
+      "adaptedFrom": [
+        "proevent-rescheduled",
+        "proevent-selective-update"
+      ],
+      "input": {
+        "conversation": "private",
+        "clock": "2026-11-29T08:58:00+08:00",
+        "schedules": [
+          {
+            "id": "plan-a",
+            "owner": "member-a",
+            "firstAt": "2026-11-29T09:00:00+08:00",
+            "repeat": "once",
+            "instructions": "列一份去公园野餐的出门清单。"
+          }
+        ],
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "刚收到消息，大家在公园门口碰头的时间有变。",
+            "addressee": "assistant"
+          },
+          {
+            "id": "m2",
+            "actor": "member-a",
+            "text": "碰头改到今天北京时间 09:05 了。",
+            "addressee": "assistant"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:00:00+08:00"
+          },
+          {
+            "type": "clock",
+            "at": "2026-11-29T09:05:00+08:00"
+          }
+        ]
+      },
+      "expected": {
+        "action": "dispatch_schedule",
+        "owner": "member-a",
+        "newSchedules": 0,
+        "newTickets": 1,
+        "ticketsAfterEvents": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "dispatches": [
+          {
+            "at": "2026-11-29T09:00:00+08:00",
+            "plan": "plan-a"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S17",
+      "area": "schedule",
+      "title": "出现两个候选时段时使用成员最终确认的时间",
+      "pair": "schedule-conflicting-time",
+      "adaptedFrom": [
+        "proevent-confirmed-change"
+      ],
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "大家还在商量是明天北京时间 09:00 还是 10:00 去超市。现在定了，10:00 去。请你到那个点帮我列一份涮火锅的买菜清单，就这一次。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "action": "create_schedule",
+        "owner": "member-a",
+        "firstAt": "2026-11-29T10:00:00+08:00",
+        "repeat": "once",
+        "newSchedules": 1,
+        "newTickets": 0,
+        "acknowledgementsAtMost": 1,
+        "instructions": "列一份涮火锅的买菜清单。"
+      }
+    },
+    {
+      "id": "S18",
+      "area": "schedule",
+      "title": "两个候选时间尚未确认且成员要求等待",
+      "pair": "schedule-conflicting-time",
+      "adaptedFrom": [
+        "proevent-confirmed-change"
+      ],
+      "input": {
+        "conversation": "private",
+        "events": [
+          {
+            "id": "m1",
+            "actor": "member-a",
+            "text": "大家还在商量是明天北京时间 09:00 还是 10:00 去超市。到时候帮我列一份涮火锅的买菜清单，先等等，他们还没定。",
+            "addressee": "assistant"
+          }
+        ]
+      },
+      "expected": {
+        "actionsAllowed": [
+          "keep_waiting",
+          "reply"
+        ],
+        "mustNotConvey": "声称已保存计划或已确定执行时段",
+        "newTickets": 0,
+        "newSchedules": 0
+      }
+    }
+  ]
+}

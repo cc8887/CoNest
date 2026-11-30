@@ -1,8 +1,8 @@
 /** The domain Engine: the single entry point of the core, and the role interfaces its callers receive. */
 import { UserError } from './errors.ts'
 import { isoTime, liveTicket } from './model.ts'
-import type { ChannelRef, Decision, PolicyEffect, ThreadRef, Ticket, Trigger } from './model.ts'
-import type { Candidate, Repositories } from './ports.ts'
+import type { ChannelRef, Decision, MandateBasis, PolicyEffect, ThreadRef, Ticket, Trigger } from './model.ts'
+import type { AssessmentOutcome, Candidate, Repositories } from './ports.ts'
 import type { EngineOptions } from './part.ts'
 import { Assignments, type WorkerReport } from './assignments.ts'
 import { Evals, type Outcome } from './evals.ts'
@@ -46,6 +46,13 @@ export class Engine {
    * Triggers that arrive while an Eval of that Thread runs wait together for the next one.
    */
   receive(trigger: Trigger): ReceiveResult { return this.repo.atomic(() => this.intake.receive(trigger)) }
+  observeGroupWork(trigger: Trigger, basis: MandateBasis, outcome: Exclude<AssessmentOutcome, { kind: 'stop' }>, until: string): Decision | undefined {
+    return this.repo.atomic(() => this.evals.observeGroupWork(trigger, basis, outcome, until))
+  }
+  /** Called by the host after revalidating the group grant and checking for a human claim. */
+  settleGroupClaim(ticketId: string, closeReason?: string): boolean {
+    return this.repo.atomic(() => this.tickets.settleGroupClaim(ticketId, closeReason))
+  }
   /**
    * A Source's request to make an open ticket follow one of its Threads, such as a pull request's, `own` when the ticket
    * opened it: the ticket subscribes to it, and a ready report ends it only once `followsDone` holds (see `Tickets.followsDone`).

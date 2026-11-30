@@ -302,8 +302,21 @@ export class Evals extends EnginePart {
     }
     return this.accept(thread, evaluation, outcome)
   }
+  /** Record a single observed group candidate without offering it to the ordinary conversation router. */
+  observeGroupWork(trigger: Trigger, basis: MandateBasis, outcome: Exclude<AssessmentOutcome, { kind: 'stop' }>, until: string): Decision | undefined {
+    const policy = this.policy(), at = this.now()
+    if (!trigger.human || trigger.addressed || basis.via !== 'admission' || !basis.observation || basis.observation.mode === 'off'
+      || policy.paused || this.repo.triggers.get(trigger.id) || (outcome.kind === 'accept' && !policy.admitsInferred(outcome.rules ?? []))) return
+    this.repo.triggers.save(trigger)
+    const thread = this.thread(trigger.threads[0]!)
+    this.repo.threads.save(thread)
+    const evaluation: Evaluation = { id: key('eval', thread.key, 'group-observation', trigger.id), threadKey: thread.key,
+      triggerIds: [trigger.id], primary: trigger.id, strength: 'inferred', actor: trigger.actor, basis,
+      policyVersion: policy.version, startedAt: at, deadline: until }
+    return outcome.kind === 'accept' ? this.accept(thread, evaluation, outcome, until) : this.decideEval(thread, evaluation, outcome)
+  }
   /** Record an accept with the Mandate the Eval gives, and have Tickets create its ticket. */
-  private accept(thread: Thread, evaluation: Evaluation, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>): Decision {
+  private accept(thread: Thread, evaluation: Evaluation, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, claimUntil?: string): Decision {
     const at = this.now()
     const basis = { ...evaluation.basis, ...(outcome.rules ? { rules: outcome.rules } : {}) }
     const { strength, policyVersion, actor } = evaluation
@@ -311,7 +324,7 @@ export class Evals extends EnginePart {
     const ticketId = key('ticket', evaluation.id)
     const audit = outcome.audit ? { audit: outcome.audit } : {}
     const decision = this.finish(thread, evaluation, { kind: 'accept', reason: reasonOf(outcome.reason), ...audit, mandate, ticketId })
-    this.tickets.create(ticketId, decision.id, mandate, evaluation, outcome, at)
+    this.tickets.create(ticketId, decision.id, mandate, evaluation, outcome, at, claimUntil)
     return decision
   }
   /** Record an Eval's Decision; the Thread's own Eval ends with it, while a gate-only one leaves the Thread's Eval going. */

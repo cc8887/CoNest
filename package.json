@@ -51,7 +51,7 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:offline": "vitest run tests/offline-personal.spec.ts tests/offline-group-address.spec.ts tests/offline-im.spec.ts",
+    "test:offline": "vitest run tests/offline-personal.spec.ts tests/offline-group-address.spec.ts tests/offline-group-collaboration.spec.ts tests/offline-im.spec.ts tests/offline-proactive-private.spec.ts",
     "test:local-mock": "pnpm build && node scripts/mock-runtime.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm build"
   },

@@ -19,7 +19,7 @@ export async function classifyGroupAddress(llm: Pick<Context['llm'], 'stream'>, 
       from: bots.find(bot => bot.addresses.includes(from))?.id ?? from, bot: !!bot, text: text.slice(0, 500), reply_to })),
     current: { from: trigger.actor.id, text: trigger.text.slice(0, 1500) } }
   let reply = ''
-  for await (const chunk of llm.stream({ provider: model.provider, model: model.model, system, signal, maxTokens: 512,
+  for await (const chunk of llm.stream({ provider: model.provider, model: model.model, system, signal, maxTokens: 1024,
     ...(model.reasoningEffort ? { reasoningEffort: ReasoningEffortId(model.reasoningEffort) } : {}),
     messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(input) }] }] })) {
     if (chunk.type === 'tool-call-delta') return

@@ -11,7 +11,7 @@ const ADMIN = '/orchestrator/registration/api/members'
 const PERFORMANCE = '/orchestrator/registration/performance'
 const phaseNames: Record<string, string> = { creating: '正在生成二维码', waiting: '等待微信扫码', scanned: '已扫码，请在微信中确认',
   needs_pin: '微信需要验证 PIN', saving: '正在关联个人空间', bound: '微信已绑定', expired: '二维码已过期', failed: '绑定未完成', cancelled: '绑定已取消' }
-const stages: Record<string, string> = { queued: '排队中', working: '执行中', person: '等待确认', idle: '等待继续', ended: '已结束' }
+const stages: Record<string, string> = { claiming: '等待群成员认领', queued: '排队中', working: '执行中', person: '等待确认', idle: '等待继续', ended: '已结束' }
 /** Browser-visible failure carrying only a safe message and HTTP status. */
 class ApiFailure extends Error { constructor(readonly status: number, message: string) { super(message) } }
 async function request<T>(path: string, method = 'GET', body?: unknown, admin = false): Promise<T> {

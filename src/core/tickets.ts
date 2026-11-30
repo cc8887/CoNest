@@ -35,24 +35,48 @@ export class Tickets extends EnginePart {
    * gave the Eval its strength, or the Eval's last Trigger for an Eval recorded before `primary` existed.
    */
   create(id: string, decisionId: string, mandate: Mandate, evaluation: Pick<Evaluation, 'triggerIds' | 'primary'>,
-    outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, at: string): void {
+    outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, at: string, claimUntil?: string): void {
     const { triggerIds } = evaluation
     // Fall back to the last trigger for Evals recorded before `primary` existed.
     const primary = this.repo.triggers.get(evaluation.primary ?? triggerIds.at(-1)!)
     const origin = { triggerId: primary?.id ?? triggerIds[0]!, triggerIds }
     let ticket: Ticket = { id, title: outcome.title, decisionId, mandate, channels: [], assignments: [], inputs: [], undelivered: [],
-      createdAt: at, updatedAt: at, origin }
+      createdAt: at, updatedAt: at, origin, ...(claimUntil ? { groupClaim: { until: claimUntil, state: 'waiting' } } : {}) }
     for (const triggerId of triggerIds) {
       const channel = this.repo.triggers.get(triggerId)?.channel
       if (channel && !ticket.channels.some(item => sameChannel(item, channel))) ticket.channels.push(channel)
     }
     ticket = this.options.prepareTicket?.(ticket, outcome) ?? ticket
+    if (claimUntil) {
+      this.repo.tickets.save(ticket)
+      this.emit('ticket.created', { ticketId: id, decisionId, strength: mandate.strength })
+      return
+    }
     const assignment = this.newAssignment(ticket)
     this.repo.tickets.save(ticket)
     for (const triggerId of triggerIds) for (const ref of this.repo.triggers.get(triggerId)?.threads ?? []) this.subscribe(id, ref)
     if (outcome.acknowledgement && primary) this.replies.acknowledgeAccepted(id, primary, outcome.acknowledgement)
     this.options.executor.start(this.require(id), assignment)
     this.emit('ticket.created', { ticketId: id, decisionId, strength: mandate.strength })
+  }
+  settleGroupClaim(id: string, closeReason?: string): boolean {
+    const ticket = this.repo.tickets.get(id), claim = ticket?.groupClaim
+    if (!ticket || ticket.ended || claim?.state !== 'waiting') return false
+    const at = this.now()
+    if (closeReason) {
+      claim.state = 'closed'
+      this.repo.tickets.save(ticket)
+      this.end(id, 'executor', 'dropped', at, closeReason)
+      return true
+    }
+    if (claim.until > at || this.policy().paused) return false
+    claim.state = 'released'
+    ticket.updatedAt = at
+    const assignment = this.newAssignment(ticket)
+    this.repo.tickets.save(ticket)
+    for (const triggerId of ticket.origin.triggerIds) for (const ref of this.repo.triggers.get(triggerId)?.threads ?? []) this.subscribe(id, ref)
+    this.options.executor.start(this.require(id), assignment)
+    return true
   }
   /**
    * Subscribes an open ticket to `thread` and records it in `ticket.follows` (`own` when opened by the ticket).
@@ -109,7 +133,8 @@ export class Tickets extends EnginePart {
     // A follow-up that reached a ticket goes elsewhere only once the workers that decide it hand it back.
     this.leftToWorkers(trigger)
     const current = this.require(ticketId)
-    if (current.ended?.by === 'human') throw new UserError('ticketStopped')
+    if (current.ended?.by === 'human' || current.groupClaim?.state === 'closed') throw new UserError('ticketStopped')
+    if (current.groupClaim?.state === 'waiting') throw new UserError('notRetryable')
     if (!liveTicket(current) && !this.policy().revalidate(current.mandate)) throw new UserError('mandateRevoked')
     return trigger
   }
@@ -353,6 +378,7 @@ export class Tickets extends EnginePart {
       && (!readBefore(input, until) || ticket.undelivered.includes(input.id)) ? [input.id] : []))
     // An end dated earlier, such as a PR's merge, does not move the ticket's last change back.
     ticket.ended = { at, by, outcome, ...why }; ticket.undelivered = []; ticket.updatedAt = this.now()
+    if (ticket.groupClaim?.state === 'waiting') ticket.groupClaim.state = 'closed'
     delete ticket.attention; delete ticket.delivery
     // The Assignments the end stops end with it; the ticket's end says why.
     for (const assignment of stopping) { assignment.state = 'ended'; assignment.endedAt = at }

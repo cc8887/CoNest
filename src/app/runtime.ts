@@ -14,7 +14,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { lockSync } from 'proper-lockfile'
 import { Engine, key, reasonText, type EngineForSettings, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
-import { allowedSender, settingsPolicy } from '../policy.ts'
+import { allowedSender, observedGroupBasis, settingsPolicy } from '../policy.ts'
 import { SourceRegistry } from '../sources/registry.ts'
 import { Commands } from '../infra/commands.ts'
 import type { Deployment, Machine } from '../deployment.ts'
@@ -49,7 +49,11 @@ import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 import { Members } from './members.ts'
 import { GroupIdentity, isFeishuPairingMessage } from './group-identity.ts'
-import { FeishuGroupRouting } from './feishu-group-routing.ts'
+import { FeishuGroupRouting, feishuGroupAccount, feishuGroupMessage } from './feishu-group-routing.ts'
+import { feishuTriggerId } from '../sources/feishu-trigger.ts'
+import { feishuGroupMessagesPresent } from '../sources/feishu-read.ts'
+import { GroupCollaboration } from './group-collaboration.ts'
+import { groupCollaborationModel } from './group-collaboration-model.ts'
 import { Portal } from './portal.ts'
 import { PortalServer } from './portal-http.ts'
 import { FollowUpAuthorization } from './follow-up-authorization.ts'
@@ -84,6 +88,7 @@ export class Runtime extends Service implements SourceHost {
   readonly performance: PerformanceMetrics
   readonly engine: Engine
   readonly passes: Passes
+  private readonly groupCollaboration: GroupCollaboration
   readonly ready: Promise<void>
   private readonly board = new HealthBoard()
   private readonly runtimeHealth = this.board.claim('runtime', { state: 'starting', detail: '' })
@@ -178,6 +183,7 @@ export class Runtime extends Service implements SourceHost {
         },
         record: (label, samples, at) => performance.record(label, samples, at),
       }, allowed: message => {
+        if (message.groupDelivery) return this.groupCollaboration.allowed(message)
         const request = message.channel.address.scheduleRequest
         if (!request || message.channel.source !== 'feishu') return true
         const origin = store.get(KV.schedules.group(request))
@@ -204,11 +210,33 @@ export class Runtime extends Service implements SourceHost {
             for (const message of pullEndNotices(ended, request, setup.deployment.repository)) outbox.send(message)
           }
         } })
+      const collaboration = this.groupCollaboration = new GroupCollaboration({ store, engine, settings: () => store.settings(),
+        paused: () => this.paused(), lifetime: this.lifetime, send: message => outbox.send(message),
+        verify: (messages, signal) => feishuGroupMessagesPresent(commands.withSignal(signal), messages[0]!.conversation, messages.map(message => message.messageId)),
+        grant: origin => {
+          const { conversation: chatId, messageId, participant, at, channel } = origin
+          const source = sources.instance<FeishuConfig>('feishu'), bot = setup.configured() ? setup.deployment.feishu : undefined
+          const config = source?.config, chat = config?.chats.find(chat => chat.chatId === chatId && chat.listen === 'smart')
+          const health = board.all.feishu?.state
+          if (this.closing() || !bot || !source?.enabled || !config || !chat || origin.account !== feishuGroupAccount(bot)
+            || health === 'error' || health === 'paused' || channel.source !== 'feishu'
+            || channel.address.chatId !== chatId || channel.address.messageId !== messageId || channel.address.direct
+            || (chat.autonomousBotId || bot.appId) !== bot.appId || chat.proactiveReplies !== 'on' && chat.proactiveWork !== 'on') return
+          const settings = store.settings(), actor = { source: 'feishu', id: participant }, meta = { direct: false, chatId, messageId }
+          const memberId = config.identityOnly ? groupIdentity.groupMember({ source: 'feishu', id: feishuTriggerId(messageId), human: true,
+            actor, meta, at, channel, threads: [], text: '' }) : undefined
+          const ownsWork = config.identityOnly ? !!memberId && !!allowedSender(settings, { source: 'personal', id: memberId })
+            && sources.scope({ source: 'personal', meta: { scope: 'dm', memberId } }).listened && !!sources.instance('personal')?.enabled
+            : !members.isolated()
+          const basis = chat.proactiveWork === 'on' && ownsWork && observedGroupBasis(settings, actor, chatId, meta)
+          const model = config.groupModel && config.groupModelProvider ? { provider: config.groupModelProvider, model: config.groupModel } : settings.eval.model
+          return { replies: chat.proactiveReplies === 'on', model, ...(basis ? { work: { basis, memberId } } : {}) }
+        } }, groupCollaborationModel(ctx.llm))
       // Update the `evals` health entry on every pass if an evaluation failed as unavailable within the last hour.
       const evals = board.claim('evals', { state: 'ready', detail: 'No unavailable Eval in the last hour' })
       const schedules = new Schedules({ store, members, engine, sources, groupAllowed: origin => groupIdentity.scheduleAllowed(origin),
         send: message => outbox.send(message), report })
-      const evaluateDue = () => { if (!this.paused()) schedules.due(); engine.evaluateDue(); evals.set(evalsHealth(store)) }
+      const evaluateDue = () => { if (!this.paused()) schedules.due(); void collaboration.due(); engine.evaluateDue(); evals.set(evalsHealth(store)) }
       const passes = this.passes = new Passes({ engine: { receive: trigger => store.atomic(() => {
         if (trigger.source === 'feishu' && (store.settings().sources.feishu?.config.identityOnly === true || isFeishuPairingMessage(trigger))) return 'filtered'
         members.claim(trigger)
@@ -249,8 +277,12 @@ export class Runtime extends Service implements SourceHost {
             return !!memberId && memberId === groupIdentity.groupMember(trigger) && (trigger.addressed === 'mention' || config.groupSchedules === true
               && !!allowedSender(settings, { source: 'personal', id: memberId }))
           }
+          const message = live ? feishuGroupMessage(trigger, setup.deployment.feishu) : undefined
+          const open = message ? collaboration.observe(message) : undefined
           return groupRouting.receive(trigger, live, config, chat, setup.deployment.feishu, store.settings().eval.model,
-            authorized, addressed => receiveFeishu(addressed, live), memberId ? personalTrigger(memberId, trigger.id, '', trigger.at).id : trigger.id)
+            () => authorized() || !!open && !this.closing() && store.blockRevision('source:feishu') === revision && !!sources.kind('feishu'),
+            addressed => authorized() ? receiveFeishu(addressed, live) : 'filtered',
+            memberId ? personalTrigger(memberId, trigger.id, '', trigger.at).id : trigger.id, open)
         } }
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, schedules,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
@@ -334,6 +366,7 @@ export class Runtime extends Service implements SourceHost {
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
+    this.groupCollaboration.recover()
     this.executor.resume()
     this.passes.start()
     this.effects.start()

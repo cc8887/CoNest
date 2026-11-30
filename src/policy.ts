@@ -138,6 +138,13 @@ function admissionCell(allowed: boolean, addressed: boolean): AdmissionCell | un
 function admissionOf(settings: Settings, source: string, row: string | undefined, cell: AdmissionCell): Admission {
   return (row === undefined ? undefined : settings.policy.sources[source]?.admission[row]?.[cell]) ?? ADMISSION_DEFAULTS[cell]
 }
+/** Fresh, unaddressed group work must use the admission row even when a topic already has tickets. */
+export function observedGroupBasis(settings: Settings, actor: ActorRef, row: string, scope: Record<string, unknown>): Mandate['basis'] | undefined {
+  const listed = allowedSender(settings, actor), mode = settings.eval.mode
+  const cell = listed ? 'listedUnaddressed' : 'unlistedUnaddressed'
+  if (mode === 'off' || admissionOf(settings, actor.source, row, cell) !== 'inferred') return
+  return { via: 'admission', source: actor.source, scope, row, cell, observation: { mode }, ...(listed ? { sender: senderName(listed) } : {}) }
+}
 const STRENGTH: Readonly<Record<Admission, number>> = { ignore: 0, inferred: 1, explicit: 2 }
 
 /** Compute how a settings change from `old` to `now` affects the authorization or matched rules of each open ticket. */

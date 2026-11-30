@@ -74,11 +74,17 @@ async function receiveLive(ctx: SourceContext, raw: unknown): Promise<void> {
   // Events already read when the Source is disabled are dropped; the consumer stops shortly after.
   const config = enabled(ctx)
   if (!trigger || !config) return
-  if (config.identityOnly) { await ctx.receive(trigger, 'live'); return }
-  const chats = ctx.state.get(KV.feishu.chats) ?? {}
-  chats[String(trigger.meta.chatId)] = trigger.meta.direct === true
-  ctx.state.set(KV.feishu.chats, chats)
-  await receive(ctx, trigger, 'live')
+  if (!config.identityOnly) {
+    const chats = ctx.state.get(KV.feishu.chats) ?? {}
+    chats[String(trigger.meta.chatId)] = trigger.meta.direct === true
+    ctx.state.set(KV.feishu.chats, chats)
+  }
+  const pending = config.identityOnly ? ctx.receive(trigger, 'live') : receive(ctx, trigger, 'live')
+  // The host observes synchronously. Let later human answers reach it while addressing is in flight.
+  if (!trigger.addressed && trigger.meta.direct === false && config.chats.some(chat => chat.chatId === trigger.meta.chatId
+    && chat.listen === 'smart' && (chat.proactiveReplies === 'on' || chat.proactiveWork === 'on'))) {
+    void Promise.resolve(pending).catch(error => ctx.report('feishu', { state: 'error', detail: String(error) }))
+  } else await pending
 }
 
 /** Refreshes the map of joined chats (`chat_id -> name`); throws on failure so the previously stored list remains intact. */

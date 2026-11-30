@@ -302,6 +302,8 @@ export interface Ticket {
   updatedAt: string
   /** The Triggers it was accepted from: the one that started it, and the batch its Eval held. */
   origin: { triggerId: string; triggerIds: string[] }
+  /** A group request is recorded before an assignment exists, while people can still claim it. */
+  groupClaim?: { until: string; state: 'waiting' | 'released' | 'closed' }
   /** What its Executor chose: its short name, directory and assignment text. */
   execution?: Execution
   /** The latest failed delivery of an Input to its worker, until a delivery succeeds. */

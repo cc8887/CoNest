@@ -337,6 +337,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/qq-ingress.ts` | Opt-in QQ intake through Octop, authorized private member routing, and origin-bound reply delivery |
 | `src/app/feishu-group-routing.ts` | Feishu smart-group intake, scoped context, sender rechecks and delivery deduplication |
 | `src/app/group-address-model.ts` | A bounded, tool-free DSH stream for deciding who a group message addresses |
+| `src/app/group-collaboration.ts`, `group-collaboration-model.ts` | Authorized live discussion review, factual follow-ups, and inferred work held for a human claim |
 | `src/app/schedules.ts` | Member-owned schedules, transactional due-ticket creation, and Feishu group confirmation checks |
 | `src/app/follow-up-authorization.ts` | Optional, durable approvals for a member's private ticket; no per-ticket approval by default and no autonomous execution |
 | `src/app/portal.ts` | Browser enrollment, private credential persistence, one-time access links, tenant sessions and scoped task operations |
@@ -418,6 +419,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/family/authorize.ts` | Pure default-deny `authorize` for those records. The Runtime does not call it |
 | `src/family/index.ts` | Re-exports of that unwired family module |
 | `src/ingress/messages.ts` | Channel-instance message normalization, unique identity lookup, exact private reply routing and gateway-shaped mappings; group output remains denied |
+| `src/ingress/group-collaboration.ts` | Group conversation, topic, reference, participant, and outbound evidence contracts |
 | `src/ingress/group-address.ts` | Group recipient selection from mentions, replies, pending questions, names and a validated semantic judgment |
 | `src/sources/weixin-api.ts` | Shared real iLink QR/PIN, poll and text-send transport for M0 and the registered Weixin Source |
 | `src/sources/weixin-account.ts` | Private host credential-file validation and exact account/owner matching |
@@ -490,6 +492,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/portal.spec.ts` | Web creation, QR/PIN enrollment, automatic allowlists, one-time login, tenant/auth boundaries and scoped web tasks |
 | `tests/offline-personal.spec.ts` | Personal HTTP tasks and private followups with messaging sources disabled, plus 100 tickets across ten tenants, one worker, same-database restart, request replay and isolated results |
 | `tests/offline-group-address.spec.ts` | Shared group address rules and model judgment using synthetic events and scripted model output |
+| `tests/offline-group-collaboration.spec.ts` | Timed group follow-ups and inferred claims through shared ingress, SQLite, the queue, and a simulated Feishu connection |
+| `tests/offline-proactive-private.spec.ts` | Private proactive reply, ticket, and schedule scenarios through the Runtime |
 | `tests/offline-im.spec.ts` | Feishu, Weixin and QQ transport substitutes driving real Source admission, private routing, replay and outbox replies |
 | `tests/group-identity.spec.ts` | Live Feishu group sender matching for ten same-named members, identity proof, scope checks and revocation |
 | `tests/group-address.spec.ts` | Feishu group recipient priority, concurrent delivery, semantic silence, and direct replies through the Runtime |

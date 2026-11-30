@@ -78,6 +78,7 @@ it('routes a no-@ continuation with one tool-free model call across two bots', a
   expect(llm.stream).toHaveBeenCalledTimes(1)
   const [request] = llm.stream.mock.calls[0]!
   expect(request.tools).toBeUndefined()
+  expect(request.maxTokens).toBe(1024)
   const payload = JSON.stringify(request.messages)
   expect(payload).toContain('清单可以发简版或者详细版，你选哪个？')
   expect(payload).toContain('详细版就可以，发我一份')

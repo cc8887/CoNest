@@ -42,6 +42,10 @@ export const KV = {
     feishuBinding: family<FeishuMemberBinding>('member-feishu-binding:'), groupMatch: family<GroupMatch>('member-group-match:') },
   schedules: { record: family<Schedule, [member: string, id: string]>('schedule:'),
     active: family<number, [member: string, id: string]>('active-schedule:'), group: family<GroupScheduleOrigin>('group-schedule-request:') },
+  /** Recent question IDs only. Live discussion text is kept in memory. */
+  groupQuestions: family<number>('observed-group-question:'),
+  /** Trusted discussion identity of a group work ticket, including tickets delivered to a private member space. */
+  groupWorkTopic: family<string>('group-work-topic:'),
   followUpAuthorization: family<FollowUpAuthorizationRecord, [ticket: string]>('follow-up-authorization:'),
   /** Portal: private QR jobs and hashed personal access credentials; never exposed to model tools. */
   portal: { binding: family<BindingRecord, [member: string]>('portal-binding:'),

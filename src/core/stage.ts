@@ -8,6 +8,7 @@ export type TicketStage = { stage: 'person'; action: 'delivery' | 'answer' | 're
 /** Classifies a ticket's stage; the rules follow the table in docs/003 in order, where the first matching row wins. */
 export function ticketStage(ticket: Ticket): TicketStage {
   if (ticket.ended) return { stage: 'ended' }
+  if (ticket.groupClaim?.state === 'waiting') return { stage: 'idle' }
   if (ticket.delivery) return { stage: 'person', action: 'delivery' }
   if (ticket.attention) return { stage: 'person', action: 'answer' }
   const assignment = latestAssignment(ticket)

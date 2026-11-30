@@ -2,6 +2,7 @@
 import type { Assignment, ChannelRef, Decision, DecisionKind, Mandate, MandateBasis, Strength, Thread, Ticket, TicketEndBy, TicketOutcome, Trigger }
   from './model.ts'
 import type { Reason } from './reasons.ts'
+import type { GroupDelivery } from '../ingress/group-collaboration.ts'
 
 /** Gate admission result: either inadmissible with a reason code, or admissible with strength and MandateBasis. */
 export type GateResult = { admissible: false; reason: string } | { admissible: true; strength: Strength; basis: MandateBasis }
@@ -71,6 +72,7 @@ export interface Executor {
 /** A message for a Channel; `ticketId` names the Ticket it is for, when there is one. */
 export interface OutboundMessage {
   id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'notice'; ticketId?: string
+  groupDelivery?: GroupDelivery
   /** Direct Weixin answer, correlated with the original ingress clock for response latency. */
   answerTo?: { triggerId: string; receivedAt: string }
 }

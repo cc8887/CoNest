@@ -51,7 +51,7 @@
 
 ## 飞书群聊主体识别
 
-飞书 Source 支持 `identityOnly: true`，用于单独验收群聊中的注册成员识别。由平台管理员读取 `/orchestrator/api/settings` 的飞书 Source `value` 和 `revision`，保留现有配置，在 `value.config` 加入 `identityOnly: true`，通过 `PUT /orchestrator/api/settings/source:feishu` 保存 `{ value, revision }`。配置受部署账户设置权限保护，保存后重启 Runtime。使用飞书自建应用的消息事件订阅，在 `chats` 中列出验证群并启用 `directMessages`。未启用 `groupSchedules` 时，飞书 Source 只做身份匹配，工单入口和投递停用。
+飞书 Source 支持 `identityOnly: true`，用于验证群聊中的注册成员。由平台管理员读取 `/orchestrator/api/settings` 的飞书 Source `value` 和 `revision`，保留现有配置，在 `value.config` 加入 `identityOnly: true`，通过 `PUT /orchestrator/api/settings/source:feishu` 保存 `{ value, revision }`。配置受部署账户设置权限保护，保存后重启 Runtime。使用飞书自建应用的消息事件订阅，在 `chats` 中列出验证群并启用 `directMessages`。群定时任务、主动补答和主动接单各自需要启用。
 
 个人服务的以下接口沿用 `/t/<memberId>/api/` 的登录 Cookie 和 `X-Conest-Request: 1`。登录的成员需要在消息发送后回到发起配对的同一登录会话确认。
 
@@ -73,6 +73,12 @@
 宿主先选择消息中的第一个已知 Bot @，再核对回复引用的发送者、当前人同一话题中已送达的待答追问，以及开头直接呼叫的名称或别名。明确回复另一位成员，或只有 @ 其他人的消息，保持沉默。补收历史只处理结构化 @。同一原消息用飞书消息 ID 去重，回答也沿用发件箱的稳定回执。
 
 可在来源的高级设置填写 `groupModelProvider` 和 `groupModel`，留空时沿用已配置的评估模型。普通实时消息使用 DSH 的单次无工具模型调用，最多读取前面 8 条同群或同话题的消息。模型返回 `respond`、`confidence`、`reason` 和 `targetBotId`。最低置信度为 0.85，缺少模型、超时、输出无效或目标不符时保持沉默。路由完成后再次检查身份和配置。已有 Agent 决定直接回答还是受托执行，分类调用本身不启动 Agent 或创建工单。
+
+### 群聊主动补答与接单
+
+在已获准读取全量消息的智能寻址群里，可分别打开「主动补答」（`proactiveReplies: "on"`）和「主动接单」（`proactiveWork: "on"`）。两项默认关闭。经典飞书工单使用该群的推断准入行。成员身份模式还要求发起人有有效的飞书绑定和个人空间权限，工单结果与追问送到其个人空间。允许接单的群可独立控制是否发送群内接手回执。
+
+收到未点名消息后，10 秒是首次复核或放行的时间点。实际发言和启动还需等模型判断、来源查验和队列完成。问答只使用同一话题近期可见的人类消息，暂记最多保留两分钟。认领中的工单保留原消息和截止时间，期间没有执行分配。人工认领、完成、取消、撤权或 Runtime 中断会关闭等待中的工单。观察模式只记录评估，关闭模式跳过推断。[离线验收](../../tests/offline-group-collaboration.spec.ts)
 
 每个 Runtime 对应一个飞书应用。多 Bot 部署时，给各实例设置一致的 `groupBots` 应用 ID、名称和职责，并按各应用所见的 `openId` 配置平台映射。为每个智能群指定相同的 `autonomousBotId`。有可验证话题根消息时，根消息的 Bot 作者或首个 Bot @ 优先拥有该话题的无引用追问和语义判断。其他群内普通消息只由该群的指定 Bot 判断。模型选中其他 Bot 时保持沉默，跨实例不会转交语义结果。优先按明确 @、回复或名称选择某个 Bot。单 Bot 使用当前应用和名称即可，配置名单可以留空。
 

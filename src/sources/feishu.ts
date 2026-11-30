@@ -22,7 +22,8 @@ const FeishuConfigSchema = FeishuBotSchema.extend({
   readPageSize: z.number().int().min(1).max(50).default(20),
   linkTimeoutMs: z.number().int().min(1).max(90000).default(5000),
   chats: z.array(z.object({ chatId: z.string().regex(/^oc_[a-zA-Z0-9]+$/), name: z.string().trim().max(60).optional(),
-    listen: z.enum(['mentions', 'all', 'smart']), autonomousBotId: z.string().trim().regex(/^(cli_[a-zA-Z0-9]+)?$/).optional() }).strict())
+    listen: z.enum(['mentions', 'all', 'smart']), autonomousBotId: z.string().trim().regex(/^(cli_[a-zA-Z0-9]+)?$/).optional(),
+    proactiveReplies: z.enum(['off', 'on']).optional(), proactiveWork: z.enum(['off', 'on']).optional() }).strict())
     .refine(chats => new Set(chats.map(chat => chat.chatId)).size === chats.length, 'Duplicate chat IDs')
     .default([]),
   directMessages: z.boolean().default(true),
@@ -40,6 +41,7 @@ const FeishuConfigSchema = FeishuBotSchema.extend({
   'List each group bot once and select one listed autonomous bot per intelligent group')
 export type FeishuConfig = z.infer<typeof FeishuConfigSchema>
 const smart = { zh: '智能寻址', en: 'Intelligent addressing' }
+const collaborationOptions = [{ value: 'off', label: { zh: '关闭', en: 'Off' } }, { value: 'on', label: { zh: '允许', en: 'Allow' } }]
 export const feishuKind: SourceKind<FeishuConfig> = {
   kind: SOURCE,
   refreshLabels: (host, signal) => refreshChatNames(sourceContext(host, feishuKind), signal),
@@ -55,6 +57,8 @@ export const feishuKind: SourceKind<FeishuConfig> = {
         { key: 'chatId', type: 'text', label: { zh: '群', en: 'Chat' }, pattern: 'oc_[a-zA-Z0-9]+', choose: { zh: '选择机器人已加入的群', en: 'Choose a chat the bot has joined' }, refresh: { zh: '刷新群列表', en: 'Refresh chats' } },
         { key: 'listen', type: 'select', label: { zh: '接收', en: 'Receive' }, options: [{ value: 'mentions', label: { zh: '仅 @', en: '@ only' } }, { value: 'all', label: { zh: '全部消息', en: 'All' } }, { value: 'smart', label: smart }] },
         { key: 'autonomousBotId', type: 'text', optional: true, pattern: 'cli_[a-zA-Z0-9]+', label: { zh: '自主响应 Bot 应用 ID', en: 'Autonomous bot app ID' } },
+        { key: 'proactiveReplies', type: 'select', label: { zh: '主动补答（智能寻址）', en: 'Group follow-ups (intelligent addressing)' }, options: collaborationOptions },
+        { key: 'proactiveWork', type: 'select', label: { zh: '主动接单（智能寻址）', en: 'Group claims (intelligent addressing)' }, options: collaborationOptions },
       ] },
     { key: 'otherChats', type: 'select', label: { zh: '其他群', en: 'Other chats' }, options: [{ value: 'none', label: { zh: '不接收', en: 'Not received' } }, { value: 'mentions', label: { zh: '仅 @', en: '@ only' } }],
       hint: { zh: '机器人已加入、但没列在上面的群。“仅 @”接收那里 @ 机器人的消息；谁的消息能发起工作看策略里的准入。', en: 'Chats the bot has joined that are not listed above. "@ only" receives messages there that mention the bot; whose messages may originate work is the Policy\'s admission.' } },
@@ -86,7 +90,9 @@ export const feishuKind: SourceKind<FeishuConfig> = {
   },
   // A reply goes only to a chat the Source still receives.
   channel: {
-    allowed: (address, config) => address.scheduleRequest !== undefined
+    allowed: (address, config) => address.groupCollaboration === 'true'
+      ? config.chats.some(chat => chat.chatId === address.chatId && chat.listen === 'smart' && chat.proactiveReplies === 'on')
+      : address.scheduleRequest !== undefined
       ? config.identityOnly === true && config.groupSchedules === true && config.chats.some(chat => chat.chatId === address.chatId)
       : feishuKind.scope!({ meta: { chatId: address.chatId ?? '', direct: address.direct === 'true' } }, config).listened,
     send: sendFeishu, link: feishuLink,
@@ -120,7 +126,8 @@ export const feishuKind: SourceKind<FeishuConfig> = {
       const mentions = { zh: '仅 @', en: '@ only' }
       return [
         ...config.chats.map(chat => ({ id: chat.chatId, label: chat.name || chat.chatId, note: chat.listen === 'all' ? { zh: '全部消息', en: 'All' } : chat.listen === 'smart' ? smart : mentions,
-          cells: { listedUnaddressed: chat.listen === 'all', unlistedAddressed: chat.listen !== 'smart', unlistedUnaddressed: chat.listen === 'all' } })),
+          cells: { listedUnaddressed: chat.listen === 'all' || chat.listen === 'smart' && chat.proactiveWork === 'on', unlistedAddressed: chat.listen !== 'smart',
+            unlistedUnaddressed: chat.listen === 'all' || chat.listen === 'smart' && chat.proactiveWork === 'on' } })),
         { id: 'other', label: { zh: '其他群', en: 'Other chats' }, note: config.otherChats === 'mentions' ? mentions : { zh: '不接收', en: 'Not received' },
           cells: { listedUnaddressed: false, unlistedAddressed: config.otherChats === 'mentions', unlistedUnaddressed: false } },
         { id: 'direct', label: { zh: '私聊', en: 'Direct messages' }, note: config.directMessages ? { zh: '接收', en: 'Received' } : { zh: '不接收', en: 'Not received' },

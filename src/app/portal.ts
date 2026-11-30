@@ -209,7 +209,7 @@ export class Portal {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     const tasks = tickets.slice(offset, offset + limit).map(ticket => {
       const state = ticketStage(ticket)
-      const stage = state.stage === 'working' && state.action === 'queued' ? 'queued' : state.stage
+      const stage = ticket.groupClaim?.state === 'waiting' ? 'claiming' : state.stage === 'working' && state.action === 'queued' ? 'queued' : state.stage
       const started = stage === 'working' ? this.host.workerTurnStartedAt(ticket.id) : undefined
       return { id: ticket.id, title: ticket.title, stage,
         createdAt: ticket.createdAt, updatedAt: ticket.updatedAt, summary: latestReport(ticket)?.summary ?? '',

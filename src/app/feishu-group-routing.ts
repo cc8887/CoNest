@@ -8,11 +8,28 @@ import type { RoleModel } from '../policy.ts'
 import type { FeishuConfig } from '../sources/feishu.ts'
 import { feishuAddressContext, feishuAddressReference } from '../sources/feishu-read.ts'
 import { feishuRef, feishuTriggerId } from '../sources/feishu-trigger.ts'
+import type { GroupMessage } from '../ingress/group-collaboration.ts'
 import { classifyGroupAddress } from './group-address-model.ts'
 import type { Store } from './store.ts'
 
 type Chat = FeishuConfig['chats'][number]
 const MAX_AGE = 2 * 60_000
+
+export const feishuGroupAccount = (bot: FeishuBot): string => key(bot.brand, bot.appId, bot.botId)
+
+export function feishuGroupMessage(trigger: Trigger, bot: FeishuBot): GroupMessage | undefined {
+  const ref = feishuRef(trigger), channel = trigger.channel
+  if (trigger.meta.direct !== false || !trigger.human || trigger.actor.source !== 'feishu' || !/^ou_[a-zA-Z0-9]+$/.test(trigger.actor.id)
+    || !ref || !/^om_[A-Za-z0-9_-]+$/.test(ref.messageId) || trigger.id !== feishuTriggerId(ref.messageId)
+    || channel?.source !== 'feishu' || channel.address.chatId !== ref.chatId || channel.address.messageId !== ref.messageId) return
+  const { threadId, parentId, rootId, mentionIds } = trigger.meta
+  const replyTo = typeof parentId === 'string' ? parentId : typeof rootId === 'string' && rootId !== ref.messageId ? rootId : undefined
+  return { scope: 'group', channel: { ...channel, address: { ...channel.address, groupCollaboration: 'true' } }, account: feishuGroupAccount(bot),
+    conversation: ref.chatId, messageId: ref.messageId, participant: trigger.actor.id, at: trigger.at, text: trigger.text,
+    thread: trigger.threads[0],
+    ...(typeof threadId === 'string' ? { topic: threadId } : {}), ...(replyTo ? { replyTo } : {}),
+    ...(Array.isArray(mentionIds) ? { mentions: mentionIds.filter((id): id is string => typeof id === 'string') } : {}) }
+}
 
 function roster(bot: FeishuBot, config: FeishuConfig): GroupBot[] {
   if (!config.groupBots?.length) return [{ id: bot.appId, addresses: [bot.appId, bot.botId], names: [bot.name || 'CoNest'], role: '' }]
@@ -29,7 +46,8 @@ export class FeishuGroupRouting {
     private readonly lifetime: AbortSignal) {}
 
   receive(trigger: Trigger, live: boolean, config: FeishuConfig, chat: Chat, bot: FeishuBot, evalModel: RoleModel | null,
-    authorized: () => boolean, accept: (trigger: Trigger) => ReceiveResult, storedId = trigger.id): ReceiveResult | Promise<ReceiveResult> {
+    authorized: () => boolean, accept: (trigger: Trigger) => ReceiveResult, storedId = trigger.id,
+    open?: () => Promise<void>): ReceiveResult | Promise<ReceiveResult> {
     const ref = feishuRef(trigger)
     if (!trigger.human || trigger.actor.source !== 'feishu' || !trigger.actor.id || this.lifetime.aborted || !ref
       || !/^om_[A-Za-z0-9_-]+$/.test(ref.messageId) || feishuTriggerId(ref.messageId) !== trigger.id
@@ -51,16 +69,23 @@ export class FeishuGroupRouting {
     const commands = this.commands.withSignal(signal)
     const model = config.groupModel && config.groupModelProvider ? { provider: config.groupModelProvider, model: config.groupModel } : evalModel
     const hasTopic = bots.length > 1 && typeof trigger.meta.rootId === 'string' && trigger.meta.rootId !== ref.messageId
+    let openToGroup = false
     const decision = groupAddress({ senderId: trigger.actor.id, text: trigger.text, mentions, hasParent: typeof trigger.meta.parentId === 'string' }, {
       bots, localBotId: bot.appId, autonomousBotId, history: !live || !fresh,
       parent: () => feishuAddressReference(commands, trigger, 'parent'),
       ...(hasTopic ? { root: () => feishuAddressReference(commands, trigger, 'root') } : {}), waiting: () => this.waiting(trigger),
-      classify: async () => model ? classifyGroupAddress(this.llm, model, trigger, bots, await feishuAddressContext(commands, trigger), signal) : undefined,
+      classify: async () => {
+        if (!model) return
+        const result = await classifyGroupAddress(this.llm, model, trigger, bots, await feishuAddressContext(commands, trigger), signal)
+        openToGroup = !!result && !result.respond && result.targetBotId === null && result.confidence >= 0.85
+        return result
+      },
     }).catch(() => undefined).then(address => {
       if (this.lifetime.aborted || !authorized()) return 'filtered' as const
       if (address?.botId === bot.appId && !signal.aborted) {
         return accept({ ...trigger, addressed: address.via === 'mention' ? 'mention' : 'group', meta: { ...trigger.meta, groupAddress: address } })
       }
+      if (!address && openToGroup && !signal.aborted) void open?.()
       if (live) {
         this.silent.delete(trigger.id)
         this.silent.set(trigger.id, Date.now() + MAX_AGE)
