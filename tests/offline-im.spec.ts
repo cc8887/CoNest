@@ -46,6 +46,7 @@ it('drives Feishu, Weixin and QQ through their interchangeable transports and on
     if (!signal.aborted) await once(signal, 'abort')
   } }
   let wxBatch: WeixinMessage[] = [], cursor = 'first'
+  let chatClock = Date.now()
   const weixin: WeixinTransport = { send: wxSend, updates: async () => ({ msgs: wxBatch, get_updates_buf: cursor }) }
   try {
     writeFileSync(credentialsFile, JSON.stringify(account), { mode: 0o600 })
@@ -63,7 +64,8 @@ it('drives Feishu, Weixin and QQ through their interchangeable transports and on
       }, policy: { ...settings.policy, sources: { ...settings.policy.sources,
         personal: { allowed: [alice, bob].map(id => ({ id })) }, weixin: { allowed: [{ id: weixinActorId(account.id, account.ownerId) }] },
       } } })
-    }, { portal: true, llmStream: classify, feishuReply: feishuReplies, qqTransport: id => { expect(id).toBe(appId); return qq } })
+    }, { portal: true, llmStream: classify, feishuReply: feishuReplies, privateTurnTiming: { now: () => chatClock },
+      qqTransport: id => { expect(id).toBe(appId); return qq } })
     const { runtime } = h, { store } = runtime
     const settings = store.settings().sources.feishu!
     await runtime.settings.save('source:feishu', { ...settings, config: { ...settings.config, identityOnly: true, groupSchedules: true } },
@@ -106,6 +108,8 @@ it('drives Feishu, Weixin and QQ through their interchangeable transports and on
     expect(await poll()).toBe(1)
     await sendFeishu(scheduleEvent)
     await sendQQ(qqMessage)
+    chatClock += 1200
+    await runtime.pump()
     await runtime.idle()
 
     const router = (member: string) => store.get(KV.members.session(member))!
@@ -117,7 +121,8 @@ it('drives Feishu, Weixin and QQ through their interchangeable transports and on
     const wxId = candidate(alice, wxMessage.item_list[0]!.text_item!.text)
     const feishuId = candidate(alice, feishuMessage.content)
     const qqId = candidate(bob, qqMessage.text)
-    expect(h.relays(router(bob)).find(row => row.trigger_id === qqId)).toMatchObject({ qq_scope: 'dm' })
+    expect(h.relays(router(bob)).find(row => row.trigger_id === qqId)).toMatchObject({ qq_scope: 'dm',
+      private_turn: { revision: 1, messages: [{ trigger_id: qqId, text: qqMessage.text }] } })
     expect(h.relays(router(alice)).filter(row => row.kind === 'candidate')).toHaveLength(2)
     expect(h.relays(router(bob)).filter(row => row.kind === 'candidate')).toHaveLength(1)
     await expect(h.runTool(router(bob), 'orchestrator_read', { resource: `trigger/${wxId}` })).rejects.toThrow(/inaccessible/)

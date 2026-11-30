@@ -14,6 +14,7 @@ import { relatedTickets } from './cards.ts'
 import { textPage } from './context.ts'
 import { AcknowledgementSchema } from './tools/tool.ts'
 import type { Effects } from './effects.ts'
+import type { PrivateTurns } from './private-turns.ts'
 
 /** Schema for a short lowercase kebab-case English ticket worktree name (1–4 words, at most 32 characters). */
 export const WorktreeNameSchema = z.string().max(32).regex(/^[a-z]+(?:-[a-z0-9]+){0,3}$/, 'Use 1–4 short English words in lowercase kebab-case, at most 32 characters').describe('Meaningful short English ticket name, e.g. fix-plan-color. Translate Chinese titles into English; no Chinese, pinyin or generic ticket names. 1–4 lowercase words in kebab-case, at most 32 characters.')
@@ -53,6 +54,7 @@ export interface AssessorHost {
   readonly deployment: Deployment
   /** Durable effect queue through which candidate assessments are delivered. */
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
+  readonly privateTurns?: Pick<PrivateTurns, 'idFor' | 'delivery'>
   settings(): Settings
   /** Whether processing is paused, which holds candidate deliveries. */
   paused(): boolean
@@ -94,15 +96,29 @@ export class MasterAssessor implements Assessor {
   /** Registers the handler that relays each Eval's candidate card, which a link lookup may delay for seconds. */
   constructor(private readonly host: AssessorHost) {
     // Start the evaluation deadline only after the main Session receives the candidate card, so a busy Session does not consume evaluation time.
-    host.effects.handle('assessment', async ({ triggerId }, evalId) => {
-      const candidate = this.candidate(triggerId)
+    host.effects.handle('assessment', async (payload, evalId) => {
+      if ('turnId' in payload) {
+        const turn = host.privateTurns?.delivery(payload.turnId)
+        if (!turn) return
+        const card = await host.candidateCard(turn.candidate)
+        if (host.privateTurns?.delivery(payload.turnId)?.id !== turn.id) return
+        await host.deliver(`candidate:${turn.id}`, JSON.stringify({ kind: 'candidate', ...card, private_turn: turn.card,
+          next_action: 'Handle all still-pending requests in the ordered private_turn messages using the private conversation instructions.' }))
+        for (const id of turn.evalIds) host.engine.candidateDelivered(id)
+        return
+      }
+      const candidate = this.candidate(payload.triggerId)
       if (candidate?.evalId !== evalId) return
       await this.host.deliver(`candidate:${evalId}`, JSON.stringify({ kind: 'candidate', ...await this.host.candidateCard(candidate) }))
       this.host.engine.candidateDelivered(evalId)
     }, { limit: () => host.paused() ? 0 : 4 })
   }
   /** Enqueues an `assessment` effect to deliver `candidate`'s card to the main Session. */
-  request(candidate: Candidate): void { this.host.effects.enqueue('assessment', candidate.evalId, { triggerId: candidate.triggers[0]!.id }) }
+  request(candidate: Candidate): void {
+    const triggerId = candidate.triggers[0]!.id, turnId = this.host.privateTurns?.idFor(triggerId)
+    if (turnId) this.host.effects.enqueue('assessment', turnId, { turnId })
+    else this.host.effects.enqueue('assessment', candidate.evalId, { triggerId })
+  }
   private candidate(id: string): Candidate | undefined {
     const candidate = this.host.engine.candidate(id)
     if (!candidate) return

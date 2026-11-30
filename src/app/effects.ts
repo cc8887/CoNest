@@ -9,8 +9,8 @@ import type { HealthBoard, HealthEntry } from '../infra/health.ts'
 import type { Store } from './store.ts'
 
 export interface EffectPayloads {
-  /** Build an Eval's candidate card and relay it to the main Session; the key is the Eval ID. */
-  assessment: { triggerId: string }
+  /** Relay an Eval or a private turn's candidate card to its Session. */
+  assessment: { triggerId: string } | { turnId: string }
   /** Launch a pending Assignment; the key is the Assignment ID. */
   launch: { ticketId: string; assignmentId: string }
   /** Hand a ticket's waiting Inputs to its running Assignment; the key is the Ticket ID. */

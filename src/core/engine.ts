@@ -79,7 +79,7 @@ export class Engine {
    * paused. While processing is paused, nothing expires: each Eval in progress notes when the pause began, and its deadline
    * moves forward by the pause's length once processing resumes. Each Eval and each ticket update takes one transaction.
    */
-  evaluateDue(): void {
+  evaluateDue(ready: (triggerId: string) => boolean = () => true): void {
     const policy = this.options.policy()
     for (const thread of this.repo.threads.active()) if (thread.evaluating) this.repo.atomic(() => { this.evals.due(thread, policy) })
     if (policy.paused) return
@@ -87,7 +87,7 @@ export class Engine {
       if (!liveTicket(ticket) && ticket.undelivered.length) this.repo.atomic(() => { this.tickets.wake(ticket.id) })
     }
     for (const thread of this.repo.threads.active()) {
-      if (thread.pending.length && !thread.evaluating) this.repo.atomic(() => { this.evals.start(thread.key, policy) })
+      if (thread.pending.length && !thread.evaluating && thread.pending.every(ready)) this.repo.atomic(() => { this.evals.start(thread.key, policy) })
     }
   }
 

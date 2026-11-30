@@ -15,11 +15,16 @@ import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
 import type { Schedules } from '../schedules.ts'
 import type { Store } from '../store.ts'
+import { PrivateTurnChanged, type PrivateTurns } from '../private-turns.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 const RoutingNoteSchema = z.string().trim()
   .refine(text => wordCount(text) <= NOTE_WORDS, `Routing note must not exceed ${NOTE_WORDS} words (Chinese uses word segmentation). Shorten it; do not split it across deliveries.`)
   .describe(`Optional routing background or explicit human constraint, at most ${NOTE_WORDS} words. Never add implementation instructions or replace the original source.`)
+const privateTurnFields = {
+  turn_revision: z.number().int().positive().optional().describe('Copy private_turn.revision from the latest private turn card.'),
+  covered_trigger_ids: z.array(z.string()).optional().describe('Other message IDs from this private turn that this same action completely handles.'),
+}
 export interface MainToolsHost {
   readonly context: Context
   readonly engine: Pick<EngineForMainSession, 'candidate' | 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note'> & EngineForPeople
@@ -29,6 +34,7 @@ export interface MainToolsHost {
   readonly settings: Pick<Settings, 'view' | 'block' | 'save' | 'pause' | 'sync'>
   readonly assessor: Pick<MasterAssessor, 'context' | 'read' | 'decide'>
   readonly schedules: Schedules
+  readonly privateTurns?: Pick<PrivateTurns, 'action' | 'idFor'>
   readonly resources: ResourceHost
   /** Schedules a pass to carry out work queued by an Engine command (such as an Eval or ticket resume). */
   requestPass(): void
@@ -57,10 +63,11 @@ const RouteItemSchema = z.object({
   acknowledgement: z.string().nullish().describe(`accept: one brief sentence of at most ${IM_WORDS} words naming the concrete change and intended result in the source language. It is posted as a reply to the original source on acceptance, so do not quote the source; quote an earlier proposal briefly only when the trigger merely confirms it and the sentence does not already state it. No generic I will handle it.`),
   note: z.string().nullish().describe(`accept and attach: ${RoutingNoteSchema.description ?? ''}`),
   reason: z.string().nullish().describe('ignore and stop: why, at most 500 characters; an ignore needs it.'),
+  ...privateTurnFields,
 }).strict()
 type RouteItem = z.infer<typeof RouteItemSchema>
 type Kind = RouteItem['kind']
-type Field = Exclude<keyof RouteItem, 'kind' | 'trigger_id'>
+type Field = Exclude<keyof RouteItem, 'kind' | 'trigger_id' | keyof typeof privateTurnFields>
 /** Each field's check, the kinds whose items read it and those that need it; an item of another kind leaves it unread. */
 const FIELDS: Record<Field, { check: z.ZodType; reads: readonly Kind[]; needs: readonly Kind[] }> = {
   ticket_id: { check: z.string(), reads: ['attach', 'stop'], needs: ['attach', 'stop'] },
@@ -127,7 +134,7 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
  * `orchestrator_route`: routing decisions for several triggers in one call, in order. Each runs as its own Engine command; one
  * that is refused, or fails, is answered so, and the others still run.
  */
-function routeTool(host: MainToolsHost): Tool {
+function routeTool(host: MainToolsHost, session: string): Tool {
   return tool({
     name: 'orchestrator_route',
     description: 'Route candidates, one item each by the card\'s trigger_id, in one call: accept an explicit request as a new ticket, attach a trigger to an existing ticket, stop a ticket on a person\'s stop message, or ignore a candidate that needs no ticket or stop, as dispatch says. Items run in order and each is answered on its own; a refused item leaves the others. An inferred candidate may be ignored here; accepting one goes through orchestrator_eval_decide.',
@@ -139,14 +146,22 @@ function routeTool(host: MainToolsHost): Tool {
         const problem = invalid(item)
         if (problem) return { ...head, refused: problem }
         try {
-          const result = route(host, item, decided)
+          const result = host.store.atomic(() => {
+            const action = host.privateTurns?.action(session, item)
+            if (item.covered_trigger_ids?.length && ['accept', 'attach'].includes(item.kind) && !item.note?.trim()) {
+              return { refused: 'Include the corrected or combined request as the routing note so the worker receives it.' }
+            }
+            const result = route(host, item, decided)
+            if (action && !('refused' in result) && result.decision !== 'unavailable') action.settle()
+            return result
+          })
           if ('refused' in result) return { ...head, ...result }
           for (const id of result.triggerIds ?? []) if (!decided.has(id)) decided.set(id, item.trigger_id)
           const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
           return { ...head, ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
             ...(ticket ? { ticket: ticketCard(ticket) } : {}) }
         } catch (error) {
-          if (error instanceof UserError) return { ...head, refused: error.message }
+          if (error instanceof UserError || error instanceof PrivateTurnChanged) return { ...head, refused: error.message }
           host.context.logger.warn('dsh-superagent could not route trigger %s: %s', item.trigger_id, String(error))
           return { ...head, refused: `Not recorded: ${error instanceof Error ? error.message : String(error)}; retry this item` }
         }
@@ -162,7 +177,7 @@ export function mainTools(host: MainToolsHost, agent: Agent, privateRouter = fal
   return [
     readTool('Read one page of a resource the resource parameter lists, such as the ticket list or a ticket. Follow next_offset, and next_resource where a page names one.',
       false, (resource, offset, limit, signal) => readResource(resources, resource, offset, limit, undefined, signal)),
-    routeTool(host),
+    routeTool(host, agent.id),
     ...privateRouter ? [
       tool({
         name: 'orchestrator_schedule_create',
@@ -171,8 +186,10 @@ export function mainTools(host: MainToolsHost, agent: Agent, privateRouter = fal
           instructions: z.string().trim().min(1).max(8000).describe('Standalone instructions for the worker at each run, without the scheduling clause or unrelated/private conversation history.'),
           run_at: z.iso.datetime({ offset: true }).describe('Future first run as an ISO-8601 timestamp with an explicit offset, e.g. 2026-12-01T09:00:00+08:00. Do not guess an unspecified time zone.'),
           repeat: z.enum(['once', 'daily', 'weekly']).describe('Daily or weekly at the same fixed UTC offset as run_at; does not adjust for daylight saving time.'),
+          ...privateTurnFields,
         }).strict(),
-        execute: async ({ trigger_id, ...request }) => host.quietly(() => host.schedules.create(agent.id, trigger_id, request)),
+        execute: async ({ trigger_id, turn_revision, covered_trigger_ids, ...request }) => host.quietly(() =>
+          host.schedules.create(agent.id, trigger_id, request, { turn_revision, covered_trigger_ids })),
       }),
       tool({
         name: 'orchestrator_schedule_list',
@@ -183,8 +200,8 @@ export function mainTools(host: MainToolsHost, agent: Agent, privateRouter = fal
       tool({
         name: 'orchestrator_schedule_cancel',
         description: 'Cancel future runs of one of this member’s schedules on explicit private request. List first if its ID is unknown. Existing tickets are not stopped.',
-        schema: z.object({ trigger_id: z.string(), schedule_id: z.string().regex(/^[a-f0-9]{32}$/) }).strict(),
-        execute: async ({ trigger_id, schedule_id }) => host.quietly(() => host.schedules.manage(agent.id, trigger_id, schedule_id)),
+        schema: z.object({ trigger_id: z.string(), schedule_id: z.string().regex(/^[a-f0-9]{32}$/), ...privateTurnFields }).strict(),
+        execute: async ({ trigger_id, schedule_id, ...turn }) => host.quietly(() => host.schedules.manage(agent.id, trigger_id, schedule_id, turn)),
       }),
     ] : [],
     tool({
@@ -260,6 +277,7 @@ export function mainTools(host: MainToolsHost, agent: Agent, privateRouter = fal
         purpose: z.enum(['answer', 'result', 'attention']),
         human_action: z.string().trim().min(1).optional().describe('Required for attention: the ticket\'s current attention question.'),
         text: z.string().min(1).max(20000),
+        ...privateTurnFields,
       }).strict(),
       execute: async args => {
         const reply = host.store.atomic(() => {
@@ -276,9 +294,20 @@ export function mainTools(host: MainToolsHost, agent: Agent, privateRouter = fal
             return answer
           }
           if (privateRouter && args.purpose === 'answer' && id && !args.ticket_id && ['weixin', 'personal'].includes(trigger?.source ?? '')) {
-            const candidate = host.engine.candidate(id)
+            if (host.privateTurns?.idFor(id)) {
+              const replyId = singleAnswerId(id), status = host.store.replyStatus(replyId)
+              if (status) return { id: replyId, status }
+            }
+            const action = host.privateTurns?.action(agent.id, { ...args, trigger_id: id })
+            const candidate = action?.primary ?? host.engine.candidate(id)
             if (candidate?.strength === 'explicit') {
-              host.engine.decide(id, { kind: 'ignore', evalId: candidate.evalId, reason: 'Answered directly to the member' })
+              const decision = host.engine.decide(id, { kind: 'ignore', evalId: candidate.evalId, reason: 'Answered directly to the member' })
+              if (action && decision.kind !== 'ignore') throw new PrivateTurnChanged()
+            }
+            if (action) {
+              const answer = host.engine.reply({ purpose: 'answer', triggerId: id, text: args.text, singleAnswer: true })
+              action.settle()
+              return answer
             }
           }
           return host.engine.reply({ purpose: args.purpose, text: args.text, ...(id ? { triggerId: id } : {}),

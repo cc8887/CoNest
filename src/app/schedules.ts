@@ -5,6 +5,7 @@ import type { GroupScheduleOrigin } from './group-identity.ts'
 import type { Members } from './members.ts'
 import type { Store } from './store.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
+import type { PrivateTurnAction, PrivateTurns } from './private-turns.ts'
 
 export type ScheduleRepeat = 'once' | 'daily' | 'weekly'
 export interface ScheduleView { id: string; title: string; repeat: ScheduleRepeat; nextAt: string }
@@ -18,6 +19,7 @@ interface Host {
   members: Members
   engine: Pick<Engine, 'candidate' | 'decide' | 'receive' | 'reply'>
   sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'scope'>
+  privateTurns?: Pick<PrivateTurns, 'action'>
   groupAllowed(origin: GroupScheduleOrigin): boolean
   send(message: OutboundMessage): void
   report(error: unknown): void
@@ -35,7 +37,7 @@ const view = (schedule: Schedule): ScheduleView => ({ id: schedule.id, title: sc
 export class Schedules {
   constructor(private readonly host: Host, private readonly now = () => Date.now()) {}
 
-  create(session: string, triggerId: string, request: Request) {
+  create(session: string, triggerId: string, request: Request, turn?: Omit<PrivateTurnAction, 'trigger_id'>) {
     const { store, members, engine } = this.host
     return store.atomic(() => {
       const memberId = members.routerMember(session)
@@ -43,6 +45,7 @@ export class Schedules {
       const id = scheduleId(triggerId), name = KV.schedules.record(memberId, id)
       const existing = store.get(name)
       if (existing) return { id, status: existing.status, ...(existing.nextAt === undefined ? {} : { nextAt: view(existing).nextAt }) }
+      const privateAction = this.host.privateTurns?.action(session, { trigger_id: triggerId, ...turn })
       const trigger = this.request(session, triggerId, true)
       const nextAt = Date.parse(request.run_at)
       if (!Number.isFinite(nextAt) || nextAt <= this.now()) throw new Error('The first run must be in the future')
@@ -57,6 +60,7 @@ export class Schedules {
         address: { ...group.channel.address, scheduleRequest: triggerId } }, text: '已创建定时任务。到期后的工单和结果请在发起人的 CoNest 个人空间查看。', kind: 'notice' })
       else if (trigger.source === 'weixin') engine.reply({ purpose: 'answer', triggerId,
         text: `已创建定时任务「${schedule.title}」。首次执行：${request.run_at}；${{ once: '仅一次', daily: '每天', weekly: '每周' }[request.repeat]}。` })
+      privateAction?.settle()
       return { id, status: schedule.status, nextAt: view(schedule).nextAt }
     })
   }
@@ -84,15 +88,17 @@ export class Schedules {
     return !!store.get(KV.schedules.group(triggerId)) || !!memberId && !!store.get(KV.schedules.record(memberId, scheduleId(triggerId)))
   }
 
-  manage(session: string, triggerId: string, cancelId?: string) {
+  manage(session: string, triggerId: string, cancelId?: string, turn?: Omit<PrivateTurnAction, 'trigger_id'>) {
     const { store, engine, members } = this.host
     return store.atomic(() => {
       const trigger = this.request(session, triggerId, false), memberId = members.routerMember(session)!
       if (cancelId === undefined) return { schedules: this.list(memberId) }
+      const privateAction = this.host.privateTurns?.action(session, { trigger_id: triggerId, ...turn })
       const candidate = engine.candidate(triggerId)!
       if (!this.cancel(memberId, cancelId)) throw unavailable()
       if (engine.decide(triggerId, { kind: 'ignore', evalId: candidate.evalId, reason: 'Handled schedule management request' }).kind !== 'ignore') throw unavailable()
       if (trigger.source === 'weixin') engine.reply({ purpose: 'answer', triggerId, text: '已取消此定时任务的后续执行；已经生成的工单不受影响。' })
+      privateAction?.settle()
       return { id: cancelId, cancelled: true }
     })
   }

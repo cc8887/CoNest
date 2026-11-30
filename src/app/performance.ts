@@ -78,10 +78,11 @@ export class PerformanceMetrics {
     if (event.type !== 'user/message' || event.data.source.kind !== 'dsh-superagent' || event.data.source.form !== 'relay') return
     const block = event.data.content[0]
     if (block?.type !== 'text') return
-    let card: { kind?: unknown; trigger_id?: unknown } | null
+    let card: { kind?: unknown; trigger_id?: unknown; private_turn?: { id?: unknown } } | null
     try { card = JSON.parse(block.text) } catch { return }
     if (card?.kind !== 'candidate' || typeof card.trigger_id !== 'string') return
-    const trigger = this.store.triggers.get(card.trigger_id)
+    const triggerId = typeof card.private_turn?.id === 'string' ? card.private_turn.id : card.trigger_id
+    const trigger = this.store.triggers.get(triggerId)
     if (trigger?.source === 'weixin') observation.waiting.set(trigger.id, { start: Date.parse(trigger.at), admitted: event.time })
   }
 

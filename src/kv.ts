@@ -10,6 +10,7 @@ import type { BindingRecord, PortalAccess, PortalInvite } from './app/portal.ts'
 import type { FeishuMemberBinding, FeishuPairing, GroupMatch, GroupScheduleOrigin } from './app/group-identity.ts'
 import type { Schedule } from './app/schedules.ts'
 import type { FollowUpAuthorizationRecord } from './app/follow-up-authorization.ts'
+import type { PrivateTurn } from './app/private-turns.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
 export type Key<V> = string & { readonly __value?: V }
@@ -42,6 +43,8 @@ export const KV = {
     feishuBinding: family<FeishuMemberBinding>('member-feishu-binding:'), groupMatch: family<GroupMatch>('member-group-match:') },
   schedules: { record: family<Schedule, [member: string, id: string]>('schedule:'),
     active: family<number, [member: string, id: string]>('active-schedule:'), group: family<GroupScheduleOrigin>('group-schedule-request:') },
+  privateTurns: { record: family<PrivateTurn>('private-turn:'), current: family<string>('private-turn-current:'),
+    trigger: family<string>('private-turn-trigger:'), due: family<number>('private-turn-due:') },
   /** Recent question IDs only. Live discussion text is kept in memory. */
   groupQuestions: family<number>('observed-group-question:'),
   /** Trusted discussion identity of a group work ticket, including tickets delivered to a private member space. */

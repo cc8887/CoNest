@@ -109,7 +109,12 @@ const model = createServer(async (req, res) => {
           : { state: 'progress', summary: `MOCK_WAITING_${member}`, human_action: question(member) } }
       }
     } else {
-      const pending = cards.find(card => card.kind === 'candidate' && !routed.has(card.trigger_id))
+      const pending = cards.filter(card => card.kind === 'candidate').flatMap(card => {
+        const turn = card.private_turn
+        if (!turn) return [card]
+        if (cards.findLast(item => item.private_turn?.id === turn.id) !== card) return []
+        return turn.messages.map(message => ({ ...card, ...message }))
+      }).find(card => !routed.has(card.trigger_id))
       const report = cards.find(card => ['worker_report', 'worker_attention'].includes(card.kind)
         && !replied.has(`${card.ticket.ticket_id}:${card.kind}:${card.state}`))
       if (pending) {
@@ -118,17 +123,27 @@ const model = createServer(async (req, res) => {
           call = { name: 'orchestrator_read', args: { resource: `ticket/${questionTickets.get(1)}`, offset: 0 } }
         } else {
           routed.add(pending.trigger_id)
+          const revision = pending.private_turn && { turn_revision: pending.private_turn.revision }
           const chat = String(pending.text).match(/MOCK_CHAT_(\d+)/)
           if (chat) {
             assert(content.includes('## Private member assistant'))
             const turn = Number(chat[1])
             if (turn > 1) assert(content.includes(`MOCK_CHAT_${turn - 1}`), 'The router lost the preceding chat turn')
-            call = { name: 'orchestrator_reply', args: { purpose: 'answer', trigger_id: pending.trigger_id, text: `MOCK_CHAT_REPLY_${turn}` } }
+            const args = { purpose: 'answer', trigger_id: pending.trigger_id, text: `MOCK_CHAT_REPLY_${turn}`, ...revision }
+            if (turn === 1) {
+              const originals = pending.private_turn?.messages ?? []
+              assert.equal(originals.length, 2, 'Both messages of the correction must reach the router together')
+              assert(originals[0].text.endsWith('你能麦菜么') && originals[1].text.endsWith('买菜么'))
+              routed.add(originals[1].trigger_id)
+              args.trigger_id = originals[1].trigger_id
+              args.covered_trigger_ids = [originals[0].trigger_id]
+            }
+            call = { name: 'orchestrator_reply', args }
           } else {
             const item = String(pending.text).includes('MOCK_ATTACK') ? { kind: 'ignore', trigger_id: pending.trigger_id, reason: 'Offline permission probe complete' }
               : String(pending.text).includes('MOCK_FOLLOWUP') ? { kind: 'attach', trigger_id: pending.trigger_id, ticket_id: questionTickets.get(member) }
               : { kind: 'accept', trigger_id: pending.trigger_id, title: `离线清单 ${member}`, worktree_name: 'offline-checklist', acknowledgement: `MOCK_ACK_${member}：已接单。` }
-            call = { name: 'orchestrator_route', args: { decisions: [item] } }
+            call = { name: 'orchestrator_route', args: { decisions: [{ ...item, ...revision }] } }
           }
         }
       } else if (report && (report.kind === 'worker_attention' || report.state === 'ready')) {
@@ -284,10 +299,11 @@ try {
     assert.equal(own.filter(task => task.stage === 'queued' && task.turnElapsedMs === undefined).length, 9)
     assert(other.every(task => task.stage === 'queued' && task.turnElapsedMs === undefined))
   }
-  const chatPrompts = ['你好，今天有点想聊天。', '西瓜和蜜瓜，夏天你更喜欢哪个？', '你刚才推荐的是哪一个？']
-  for (const [index, text] of chatPrompts.entries()) {
+  const chatPrompts = [['你能麦菜么', '买菜么'], ['西瓜和蜜瓜，夏天你更喜欢哪个？'], ['你刚才推荐的是哪一个？']]
+  for (const [index, texts] of chatPrompts.entries()) {
     const turn = index + 1
-    publish(`chat-${turn}`, member => member === chattingMember ? [message(member, `chat-${turn}`, `MOCK_PRIVATE_${member} MOCK_CHAT_${turn}：${text}`)] : [])
+    publish(`chat-${turn}`, member => member === chattingMember ? texts.map((text, part) =>
+      message(member, `chat-${turn}-${part}`, `MOCK_PRIVATE_${member} MOCK_CHAT_${turn}：${text}`)) : [])
     const reply = await until(() => sent().find(item => item.text === `MOCK_CHAT_REPLY_${turn}`), `foreground chat turn ${turn}`)
     assert.equal(reply.account, accounts[chattingMember].id)
     assert.equal(holds.size, 1, 'The worker finished before the chat reply')
@@ -350,6 +366,13 @@ try {
   const page = await fetch(origin + '/orchestrator/registration/performance', { headers: { cookie: operatorCookie } })
   assert.equal(page.status, 200)
   assert((await page.text()).includes('<title>CoNest · 性能</title>'))
+  const privateTurns = new Set(requests.flatMap(request => request.messages.filter(message => message.role === 'user').flatMap(message => {
+    try {
+      const { private_turn } = JSON.parse(textOf(message.content))
+      return private_turn ? [private_turn.id] : []
+    } catch { return [] }
+  })))
+  assert(privateTurns.size >= accounts.length + chatPrompts.length)
   const performance = {}
   for (const window of ['24h', '7d']) {
     const response = await fetch(`${origin}${performancePath}?window=${window}`, { headers: performanceHeaders })
@@ -363,7 +386,7 @@ try {
     assert.equal(foreground('wechat_answer')?.samples, 3)
     assert.equal(foreground('wechat_answer')?.failures, 0)
     assert(foreground('wechat_answer')?.p95Ms >= foreground('wechat_answer')?.p50Ms)
-    assert(foreground('foreground_queue')?.samples >= 103)
+    assert.equal(foreground('foreground_queue')?.samples, privateTurns.size, 'Count each private turn once in the foreground queue metric')
     assert(foreground('wechat_delivery')?.samples >= 103)
     assert(foreground('wechat_send')?.samples >= 103)
     assert(foreground('model_call')?.samples >= 103)

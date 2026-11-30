@@ -318,6 +318,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
 | `src/app/passes.ts` | Passes, the pass scheduler |
+| `src/app/private-turns.ts` | Durable private-message collection and revision checks for routing, replies and schedules |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
@@ -495,6 +496,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/offline-group-collaboration.spec.ts` | Timed group follow-ups and inferred claims through shared ingress, SQLite, the queue, and a simulated Feishu connection |
 | `tests/offline-proactive-private.spec.ts` | Private proactive reply, ticket, and schedule scenarios through the Runtime |
 | `tests/offline-im.spec.ts` | Feishu, Weixin and QQ transport substitutes driving real Source admission, private routing, replay and outbox replies |
+| `tests/offline-private-turns.spec.ts` | Private-chat collection, correction, revision fencing and replay through the Runtime and SQLite |
 | `tests/group-identity.spec.ts` | Live Feishu group sender matching for ten same-named members, identity proof, scope checks and revocation |
 | `tests/group-address.spec.ts` | Feishu group recipient priority, concurrent delivery, semantic silence, and direct replies through the Runtime |
 | `tests/octop-transport.spec.ts` | Octop IPC framing, account handshakes, isolated environment and delivery failure classification |

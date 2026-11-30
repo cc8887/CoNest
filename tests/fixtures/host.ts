@@ -20,6 +20,7 @@ import type { Trigger } from '../../src/core/index.ts'
 import { testMachine } from './deployment.ts'
 import type { WeixinClient } from '../../src/sources/weixin-api.ts'
 import type { OctopTransportOptions, QqTransportFactory } from '../../src/sources/octop-transport.ts'
+import type { PrivateTurnTiming } from '../../src/app/private-turns.ts'
 
 export const MEMBER = 'ou_alice'
 export const CHAT = 'oc_team'
@@ -141,7 +142,7 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
 export async function startRuntime(seed?: (store: Store) => void, options: { database?: string; stateDir?: string; members?: readonly string[]; portal?: boolean;
   requireFollowUpApproval?: boolean;
   weixin?: WeixinClient; llmStream?: Context['llm']['stream']; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory;
-  feishuReply?: FeishuReply } = {}) {
+  feishuReply?: FeishuReply; privateTurnTiming?: PrivateTurnTiming } = {}) {
   const directory = options.stateDir ?? mkdtempSync(join(tmpdir(), 'orchestrator-host-'))
   const database = join(directory, 'orchestrator.sqlite')
   const reopening = !!options.stateDir && existsSync(database)
@@ -271,7 +272,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
   }
   const runtime = new Runtime(ctx, testMachine({ stateDir: directory, requireFollowUpApproval: options.requireFollowUpApproval ?? false,
     ...options.portal ? { portal: { host: '127.0.0.1', port: 0 } } : {} }), vi.fn(),
-    { weixin: options.weixin, bindingPollMs: options.weixin ? 10 : undefined, qq: options.qq, qqTransport: options.qqTransport })
+    { weixin: options.weixin, bindingPollMs: options.weixin ? 10 : undefined, qq: options.qq, qqTransport: options.qqTransport,
+      privateTurnTiming: options.privateTurnTiming ?? { quietMs: 0 } })
   await runtime.ready
   runtime.sources.register(options.feishuReply ? createFeishuKind(options.feishuReply) : feishuKind)
   runtime.sources.register(githubKind)

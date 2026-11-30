@@ -4,12 +4,13 @@ import type { HealthEntry } from '../infra/health.ts'
 import type { Effects } from './effects.ts'
 
 export interface PassesHost {
-  readonly engine: Pick<Engine, 'receive' | 'evaluateDue'>
+  readonly engine: Pick<Engine, 'receive'> & { evaluateDue(): number | void }
   readonly effects: Pick<Effects, 'kick' | 'idle'>
   readonly health: HealthEntry
   readonly lifetime: AbortSignal
   configured(): boolean
   closing(): boolean
+  now?(): number
 }
 
 const now = (): string => new Date().toISOString()
@@ -21,14 +22,20 @@ const now = (): string => new Date().toISOString()
  */
 export class Passes {
   private timer?: ReturnType<typeof setInterval>
+  private wake?: ReturnType<typeof setTimeout>
   private stopped = false
   private pumping?: Promise<void>
   private pumpAgain?: Promise<void>
   constructor(private readonly host: PassesHost) {}
-  start(): void { if (!this.stopped) this.timer = setInterval(() => { this.request() }, 2000) }
+  start(): void {
+    if (this.stopped) return
+    this.timer = setInterval(() => { this.request() }, 2000)
+    this.request()
+  }
   stop(): Promise<unknown> {
     this.stopped = true
     clearInterval(this.timer)
+    clearTimeout(this.wake)
     return Promise.allSettled([this.pumping, this.pumpAgain])
   }
   receive(trigger: Trigger): ReceiveResult {
@@ -64,6 +71,8 @@ export class Passes {
     this.host.effects.kick()
     if (this.host.closing()) return
     // While processing is paused, the Engine only records the pause on active Evals so they do not expire.
-    this.host.engine.evaluateDue()
+    const next = this.host.engine.evaluateDue()
+    clearTimeout(this.wake)
+    if (typeof next === 'number') this.wake = setTimeout(() => { this.request() }, Math.max(0, next - (this.host.now?.() ?? Date.now())))
   }
 }

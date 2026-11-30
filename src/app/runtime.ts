@@ -38,6 +38,7 @@ import { pullEndNotices } from '../sources/github-pull.ts'
 import { HealthBoard } from '../infra/health.ts'
 import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
+import { PrivateTurns, type PrivateTurnTiming } from './private-turns.ts'
 import { Setup } from './setup.ts'
 import { feishuSettings, type FeishuConfig } from '../sources/feishu.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
@@ -110,6 +111,7 @@ export class Runtime extends Service implements SourceHost {
   private quiet = 0
   constructor(ctx: Context, readonly machine: Machine, restart: () => void, adapters: {
     weixin?: WeixinClient; bindingPollMs?: number; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory
+    privateTurnTiming?: PrivateTurnTiming
   } = {}) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -131,6 +133,9 @@ export class Runtime extends Service implements SourceHost {
       const masterId = this.masterId = store.get(KV.runtime.masterId) ?? `orchestrator-${key(machine.stateDir)}`
       store.set(KV.runtime.masterId, masterId)
       const members = this.members = new Members(store, masterId)
+      const privateTurns = new PrivateTurns(store, members, {
+        candidate: id => runtime.engine.candidate(id), decide: (id, outcome) => runtime.engine.decide(id, outcome),
+      }, adapters.privateTurnTiming)
       const followUpAuthorization = this.followUpAuthorization = new FollowUpAuthorization(store, members, machine.requireFollowUpApproval)
       const commands = this.commands = new Commands(() => setup.deployment, setup.commandEnvironment, this.lifetime)
       const board = this.board
@@ -171,7 +176,7 @@ export class Runtime extends Service implements SourceHost {
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         visibleTicket: (trigger, ticket) => members.sameOwner(trigger, ticket),
         deliver: async (id, text) => { const target = members.target(JSON.parse(text)); if (target) await sessions.prompt(target, id, text, 'steer') },
-        candidateCard: candidate => candidateCard(links, candidate) })
+        candidateCard: candidate => candidateCard(links, candidate), privateTurns })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused(), performance: {
         label: message => {
           const ticket = message.ticketId ? store.tickets.get(message.ticketId) : undefined
@@ -234,15 +239,25 @@ export class Runtime extends Service implements SourceHost {
         } }, groupCollaborationModel(ctx.llm))
       // Update the `evals` health entry on every pass if an evaluation failed as unavailable within the last hour.
       const evals = board.claim('evals', { state: 'ready', detail: 'No unavailable Eval in the last hour' })
-      const schedules = new Schedules({ store, members, engine, sources, groupAllowed: origin => groupIdentity.scheduleAllowed(origin),
+      const schedules = new Schedules({ store, members, engine, sources, privateTurns, groupAllowed: origin => groupIdentity.scheduleAllowed(origin),
         send: message => outbox.send(message), report })
-      const evaluateDue = () => { if (!this.paused()) schedules.due(); void collaboration.due(); engine.evaluateDue(); evals.set(evalsHealth(store)) }
+      const evaluateDue = () => {
+        if (!this.paused()) schedules.due()
+        void collaboration.due()
+        const wake = privateTurns.advance()
+        engine.evaluateDue(id => privateTurns.ready(id))
+        evals.set(evalsHealth(store))
+        return wake
+      }
       const passes = this.passes = new Passes({ engine: { receive: trigger => store.atomic(() => {
         if (trigger.source === 'feishu' && (store.settings().sources.feishu?.config.identityOnly === true || isFeishuPairingMessage(trigger))) return 'filtered'
         members.claim(trigger)
-        return engine.receive(trigger)
+        const result = engine.receive(trigger)
+        if (result === 'stored') privateTurns.receive(trigger)
+        return result
       }), evaluateDue }, effects,
-        health: this.runtimeHealth, lifetime: this.lifetime, configured: () => setup.configured(), closing: () => this.closing() })
+        health: this.runtimeHealth, lifetime: this.lifetime, now: privateTurns.now,
+        configured: () => setup.configured(), closing: () => this.closing() })
       const groupRouting = new FeishuGroupRouting(store, commands, ctx.llm, this.lifetime)
       const receiveFeishu = (trigger: Trigger, live: boolean) => {
         if (!live) return passes.receive(trigger)
@@ -284,7 +299,7 @@ export class Runtime extends Service implements SourceHost {
             addressed => authorized() ? receiveFeishu(addressed, live) : 'filtered',
             memberId ? personalTrigger(memberId, trigger.id, '', trigger.at).id : trigger.id, open)
         } }
-      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, schedules,
+      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, schedules, privateTurns,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
