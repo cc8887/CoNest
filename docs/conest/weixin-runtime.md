@@ -106,6 +106,8 @@ dsh plugin --profile conest add "link:$PWD"
 
 供应商使用 `openai-completions`，示例声明 `hy4-flash` 和 `hy4`，凭证来自环境变量 `CONEST_TEST_API_KEY`。DSH pi-ai 使用流式请求。旧版主 Runtime 曾在 4096 token 上限内耗尽额度，因此示例将输出上限设为 16384，初始化使用 600 秒评估期限。既有部署的超时时间可在管理面板的评估设置中调整。
 
+默认研判模型 `hy4-flash` 在示例 profile 的模型级配置中使用 `no_think`。新 profile 可直接采用示例。既有 profile 需要将示例中该模型的 `reasoningEfforts` 和模型级 `compat` 合并到自己的配置，再重启。后台工单使用的 `hy4` 继续由其独立模型设置决定推理行为。
+
 在源码目录启动：
 
 ```sh

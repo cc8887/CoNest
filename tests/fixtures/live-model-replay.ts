@@ -32,9 +32,9 @@ const groupAnswer = z.discriminatedUnion('action', [z.object({ action: z.literal
   z.object({ action: z.literal('reply'), text: z.string().min(1) }).strict()])
 
 interface Request {
-  system?: string; messages: { role: 'system' | 'user'; content: string }[]; maxTokens: number; signal?: AbortSignal
+  system?: string; messages: { role: 'system' | 'user'; content: string }[]; maxTokens: number; signal?: AbortSignal; reasoning?: string
 }
-interface CapturedCall { kind: 'call'; model: string; id: string; phase: string; text: string; error?: string }
+interface CapturedCall { kind: 'call'; model: string; id: string; phase: string; text: string; error?: string; assessmentLane?: string }
 const recordedPath = process.env.CONEST_LIVE_REPLAY_FROM_LEDGER
 let captured: CapturedCall[] | undefined
 
@@ -55,9 +55,11 @@ export function liveReplay(id: string) {
   async function request(phase: string, args: Request) {
     const background = phase === 'worker-report' || phase === 'worker-execute'
     const model = background ? worker : foreground
+    const assessmentLane = args.reasoning
+    const reasoningEffort = production && !background ? assessmentLane === 'high' ? 'high' : 'no_think' : undefined
     if (recordedPath) {
       captured ??= readFileSync(recordedPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'call')
-      const index = captured.findIndex(call => call.model === model && call.id === id && call.phase === phase)
+      const index = captured.findIndex(call => call.model === model && call.id === id && call.phase === phase && call.assessmentLane === assessmentLane)
       if (index < 0) throw new Error(`Missing captured ${phase} response for ${id}`)
       const [call] = captured.splice(index, 1)
       record({ ...call, captured: true })
@@ -66,10 +68,12 @@ export function liveReplay(id: string) {
     }
     const start = performance.now()
     let text = '', finish: string | undefined, served: string | undefined, status: number | undefined, error: string | undefined
+    let reasoningTokens: number | undefined, hasReasoning = false
     try {
       const response = await fetch('https://copilot.tencent.com/v2/chat/completions', {
         method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ model, stream: true, max_tokens: args.maxTokens,
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
           messages: [...args.system ? [{ role: 'system', content: args.system }] : [], ...args.messages] }),
         signal: args.signal ? AbortSignal.any([args.signal, AbortSignal.timeout(40_000)]) : AbortSignal.timeout(production && background ? 120_000 : 40_000),
       })
@@ -78,11 +82,14 @@ export function liveReplay(id: string) {
       for (const line of (await response.text()).split(/\r?\n/u)) {
         if (!line.startsWith('data:') || line.slice(5).trim() === '[DONE]') continue
         const chunk = JSON.parse(line.slice(5)) as { model?: string; error?: unknown;
-          choices?: { delta?: { content?: string; tool_calls?: unknown }; finish_reason?: string }[] }
+          usage?: { completion_tokens_details?: { reasoning_tokens?: number } };
+          choices?: { delta?: { content?: string; reasoning_content?: string; reasoning?: string }; finish_reason?: string }[] }
         if (chunk.error) throw new Error('Supplier stream error')
         const choice = chunk.choices?.[0]
         served = chunk.model ?? served
         finish = choice?.finish_reason ?? finish
+        reasoningTokens = chunk.usage?.completion_tokens_details?.reasoning_tokens ?? reasoningTokens
+        hasReasoning ||= !!(choice?.delta?.reasoning_content || choice?.delta?.reasoning)
         text += choice?.delta?.content ?? ''
       }
       if (finish !== 'stop' || !text.trim()) throw new Error(`Incomplete model response (${finish ?? 'no finish'})`)
@@ -92,7 +99,8 @@ export function liveReplay(id: string) {
       throw new Error(`${phase}: ${error}`)
     } finally {
       record({ kind: 'call', role: background ? 'worker' : 'foreground', model, phase, maxTokens: args.maxTokens,
-        ms: Math.round(performance.now() - start), status, served, finish, text: text.slice(0, 12_000), error })
+        ms: Math.round(performance.now() - start), status, served, finish, text: text.slice(0, 12_000), error,
+        assessmentLane, reasoningEffort, reasoningTokens, hasReasoning })
     }
   }
 
@@ -104,6 +112,8 @@ export function liveReplay(id: string) {
   return {
     role: modelRole(foreground),
     workerRole: modelRole(worker),
+    paired: production && (!recordedPath || (captured ??= readFileSync(recordedPath, 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).filter(row => row.kind === 'call')).some(row => row.assessmentLane)),
     report(state: object) { record({ kind: 'actual', ...state }) },
     async *stream(args: GenerateOptions): AsyncGenerator<StreamChunk> {
       const system = String(args.system ?? '')
@@ -113,8 +123,9 @@ export function liveReplay(id: string) {
         : system.includes('whether to help') ? 'question' : system.includes('Determine whether one existing ticket') ? 'coverage' : 'claim'
       const messages = args.messages.map(message => ({ role: 'user' as const,
         content: Array.isArray(message.content) ? message.content.map(part => 'text' in part ? part.text : '').join('') : String(message.content) }))
-      const maxTokens = (phase === 'address' ? addressOverride : undefined) ?? args.maxTokens ?? 4096
-      const text = await request(phase, { system, messages, maxTokens, signal: args.signal })
+      const reasoning = args.reasoningEffort && String(args.reasoningEffort)
+      const maxTokens = (phase === 'address' ? addressOverride : undefined) ?? args.maxTokens ?? (production ? 16_384 : 4096)
+      const text = await request(phase, { system, messages, maxTokens, signal: args.signal, reasoning })
       yield { type: 'text-delta', index: 0, text }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },

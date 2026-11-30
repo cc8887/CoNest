@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Effects } from '../src/app/effects.ts'
 import { classifyGroupAddress } from '../src/app/group-address-model.ts'
@@ -10,7 +10,7 @@ import { groupCollaborationModel, type GroupDiscussion } from '../src/app/group-
 import { Outbox } from '../src/app/outbox.ts'
 import { Store } from '../src/app/store.ts'
 import { Engine, threadKey, type OutboundMessage } from '../src/core/index.ts'
-import { groupAddress, type GroupJudgment } from '../src/ingress/group-address.ts'
+import { groupAddress, groupObservationMode, type GroupJudgment } from '../src/ingress/group-address.ts'
 import type { GroupMessage } from '../src/ingress/group-collaboration.ts'
 import { triggerFromInbound } from '../src/ingress/messages.ts'
 import { Commands } from '../src/infra/commands.ts'
@@ -42,7 +42,7 @@ const accept = { action: 'work', confidence, assessment: {
   intent_evidence: '按定稿改回来', acknowledgement: '我来处理这项工作。', rule_assessments: [{ rule_id: 'copy-fix', reason: '只改一处错字', matched: true }],
 } }
 const close = { action: 'close', confidence }
-type Script = (phase: 'consider' | 'question' | 'work', input: GroupDiscussion) => unknown | Promise<unknown>
+type Script = (phase: 'consider' | 'question' | 'work', input: GroupDiscussion, effort?: string, signal?: AbortSignal) => unknown | Promise<unknown>
 type CoverageScript = (input: { scope: string; tickets: { id: string; scope: string }[] }) => unknown
 const cleanups: (() => Promise<void>)[] = []
 const coverageRule = 't18-bounded-work'
@@ -50,7 +50,7 @@ type ModelPhase = 'address' | 'consider' | 'question' | 'claim' | 'coverage'
 
 async function harness(script: Script, mode: Settings['eval']['mode'] = 'auto', enabledRules = ['copy-fix'], clock = start,
   coverage?: CoverageScript, live?: ReturnType<typeof liveReplay>, options: {
-    coverageOnly?: boolean; livePhases?: ModelPhase[]; extraRules?: Record<string, string>
+    coverageOnly?: boolean; livePhases?: ModelPhase[]; extraRules?: Record<string, string>; paired?: boolean
   } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'conest-group-collaboration-'))
   const store = new Store(join(dir, 'orchestrator.sqlite')), lifetime = new AbortController()
@@ -82,8 +82,10 @@ async function harness(script: Script, mode: Settings['eval']['mode'] = 'auto', 
     expect(tools).toBeUndefined()
     const input = JSON.parse((messages[0]!.content[0] as { text: string }).text)
     const result = phase === 'coverage' ? coverage?.(input) ?? { action: 'separate' }
-      : await script(phase === 'claim' ? 'work' : phase, input)
-    yield { type: 'text-delta', index: 0, text: JSON.stringify(result) }
+      : await script(phase === 'claim' ? 'work' : phase, input, request.reasoningEffort, request.signal)
+    const output = label.includes('This is the fast assessment') && result && !Object.hasOwn(result, 'needsReview')
+      ? { needsReview: false, decision: result } : result
+    yield { type: 'text-delta', index: 0, text: JSON.stringify(output) }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }) }
   const board = new HealthBoard(), effects = new Effects(store, board, () => now)
@@ -100,7 +102,10 @@ async function harness(script: Script, mode: Settings['eval']['mode'] = 'auto', 
     assessor: { request() { throw new Error('Group observation reached the interactive main session') } }, outbox,
     executor: { start: (ticket, assignment) => effects.enqueue('launch', assignment.id, { ticketId: ticket.id, assignmentId: assignment.id }),
       deliver() {}, stop() {} } })
-  const model = groupCollaborationModel(llm)
+  const paired = options.paired ?? !!live?.paired
+  const model = groupCollaborationModel({ ...llm,
+    ...(paired ? { resolveModelInfo: async (provider: string, model: string) => ({ id: model, provider, name: model,
+      reasoning: { efforts: [{ id: ReasoningEffortId('off'), name: 'Off' }, { id: ReasoningEffortId('high'), name: 'High' }] } }) } : {}) })
   const collaboration = new GroupCollaboration({ store, engine, settings: () => store.settings(), paused: () => paused,
     now: () => now, lifetime: lifetime.signal, verify: verified, send: message => outbox.send(message),
     grant: origin => {
@@ -176,7 +181,8 @@ async function replayCoverage(sample: (typeof t18CoverageCases)[number] & { roun
       category: sample.kind, expectedReuse, originalId, reuse, newTickets, enqueuesAt9, enqueuesAt10, modelResults: h.modelResults }
     live?.report({ ...state, elapsedMs: Math.round(performance.now() - began) })
     const diagnostic = JSON.stringify(state)
-    expect(h.llm.stream.mock.calls.filter(([options]) => String(options.system).includes('Determine whether one existing ticket')), diagnostic).toHaveLength(1)
+    expect(h.llm.stream.mock.calls.filter(([options]) => String(options.system).includes('Determine whether one existing ticket')), diagnostic)
+      .toHaveLength(live?.paired ? 2 : 1)
     expect(reuse, diagnostic).toEqual(expectedReuse ? [originalId] : [])
     expect(newTickets, diagnostic).toEqual(expectedReuse ? [] : [sample.proposed])
     expect(enqueuesAt9, diagnostic).toBe(0)
@@ -321,6 +327,7 @@ async function replaySharedCase(test: ReplayCase, admission?: AdmissionCase & { 
     if (live && earlier.has(message.id)) { await h.settle(); return false }
     if (isolateAdmission) { await open?.(); await h.settle(); return false }
     let judgment: GroupJudgment | undefined
+    let observation: ReturnType<typeof groupObservationMode>
     let unavailable = false
     for (const bot of bots) {
       const route = await groupAddress({ senderId: message.actor, text: message.text, mentions, hasParent: !!message.replyTo }, {
@@ -339,6 +346,7 @@ async function replaySharedCase(test: ReplayCase, admission?: AdmissionCase & { 
           judgment = await classifyGroupAddress(live && !input.fault ? live : model, live?.role ?? { provider: 'offline', model: 'scripted' },
             trigger, bots, previous, AbortSignal.timeout(live ? liveAddressTimeout : 1000))
             .catch(() => undefined)
+          observation = groupObservationMode(judgment)
           if (live && !input.fault) h.recordModel('address', judgment)
           unavailable = judgment === undefined
           return judgment
@@ -353,7 +361,7 @@ async function replaySharedCase(test: ReplayCase, admission?: AdmissionCase & { 
         h.engine.reply({ purpose: 'answer', triggerId: trigger.id, text: answer, singleAnswer: true })
       }
     }
-    if (!routed.has(message.id) && judgment && !judgment.respond && judgment.targetBotId === null && judgment.confidence >= 0.85) await open?.()
+    if (!routed.has(message.id) && observation) await open?.(observation === 'review')
     earlier.set(message.id, message)
     await h.settle()
     return unavailable
@@ -537,6 +545,129 @@ it('replays I19 through shared ingress and sends exactly the missing location at
   expect(h.sent).toHaveLength(1)
 })
 
+it('runs both assessments and discards the slow result when the fast decision is final', async () => {
+  const discarded = Promise.withResolvers<void>()
+  const h = await harness(async (phase, _input, effort, signal) => {
+    expect(phase).toBe('consider')
+    if (effort === 'high') {
+      await new Promise<void>(resolve => signal!.addEventListener('abort', () => { discarded.resolve(); resolve() }, { once: true }))
+      return accept
+    }
+    expect(effort).toBe('off')
+    return { needsReview: false, decision: { action: 'none' } }
+  }, 'auto', ['copy-fix'], start, undefined, undefined, { paired: true })
+  await h.receive(job)
+  await discarded.promise
+  await h.tick(10)
+  await h.receive(job)
+  expect(h.llm.stream.mock.calls.map(([request]) => [request.reasoningEffort, request.maxTokens])).toEqual([
+    ['high', undefined], ['off', 4096],
+  ])
+  expect(h.store.tickets.list()).toEqual([])
+  expect(h.sent).toEqual([])
+})
+
+it('queues a complete fast and slow pair when both review slots are busy', async () => {
+  const ids = ['first', 'second', 'third']
+  const gates = ids.map(() => Promise.withResolvers<void>())
+  const assessment = vi.fn()
+  const h = await harness(async (_phase, input, effort) => {
+    assessment(input.origin.id, effort)
+    if (effort === 'high') await gates[ids.indexOf(input.origin.id)]!.promise
+    return effort === 'off' ? { needsReview: true, decision: { action: 'none' } } : { action: 'none' }
+  }, 'auto', [], start, undefined, undefined, { paired: true })
+  const pending = ids.map(id => h.inbound({ ...question, id }, { topic: id })!())
+  try {
+    await vi.waitFor(() => expect(assessment.mock.calls).toHaveLength(4))
+    expect(assessment.mock.calls.some(([id]) => id === 'third')).toBe(false)
+    gates[0]!.resolve()
+    await vi.waitFor(() => expect(assessment.mock.calls.filter(([id]) => id === 'third').map(([, effort]) => effort)).toEqual(['high', 'off']))
+  } finally {
+    for (const gate of gates) gate.resolve()
+    await Promise.all(pending)
+  }
+})
+
+it('holds the candidate across the ten-second window and commits the slow decision just once', async () => {
+  const started = Promise.withResolvers<void>(), reviewed = Promise.withResolvers<void>()
+  const h = await harness(async (phase, _input, effort) => {
+    expect(phase).toBe('consider')
+    if (effort === 'high') { started.resolve(); await reviewed.promise; return accept }
+    return { needsReview: true, decision: { action: 'none' } }
+  }, 'auto', ['copy-fix'], start, undefined, undefined, { paired: true })
+  const assessment = h.inbound(job)!()
+  try {
+    await started.promise
+    await h.tick(9)
+    await h.tick(10)
+    expect(h.store.tickets.list()).toEqual([])
+    expect(h.launched).toEqual([])
+    expect(h.sent).toEqual([])
+  } finally { reviewed.resolve() }
+  await assessment
+  await h.receive(job)
+  expect(h.store.tickets.list()).toMatchObject([{ groupClaim: { state: 'released' } }])
+  expect(h.store.read.recentDecisions(0, 10).filter(item => item.kind === 'accept')).toHaveLength(1)
+  expect(h.launched).toHaveLength(1)
+  expect(h.sent.filter(message => message.kind === 'acknowledgement')).toHaveLength(1)
+})
+
+it('discards a late slow reply when a human answered while it ran', async () => {
+  const started = Promise.withResolvers<void>(), reviewed = Promise.withResolvers<void>()
+  const attempt = vi.fn()
+  const human = { id: 'answer', actor: 'member-b', text: '七点半在公园东门集合。', replyTo: question.id }
+  const h = await harness(async (phase, input, effort) => {
+    if (phase === 'consider') return input.origin.id === question.id ? { action: 'question', confidence } : { action: 'none' }
+    if (effort === 'off') return { needsReview: true, decision: { action: 'wait' } }
+    attempt(input.after.map(turn => turn.id))
+    if (input.after.some(turn => turn.id === human.id)) return { ...close, evidence: citation(human.id, human.text) }
+    started.resolve()
+    await reviewed.promise
+    return { action: 'answer', confidence, excerpts: [citation(arrival.id, '在公园东门集合。')] }
+  }, 'auto', [], start, undefined, undefined, { paired: true })
+  await h.receive(arrival)
+  await h.receive(question)
+  const first = h.tick(10)
+  try {
+    await started.promise
+    h.inbound(human)
+  } finally { reviewed.resolve() }
+  await first
+  await h.tick(11)
+  await h.receive(question)
+  expect(attempt.mock.calls).toEqual([[[]], [[human.id]], [[human.id]]])
+  expect(h.sent).toEqual([])
+  expect(h.store.tickets.list()).toEqual([])
+})
+
+it('keeps a ticket unassigned when the fast result misses a cancellation', async () => {
+  const started = Promise.withResolvers<void>(), reviewed = Promise.withResolvers<void>()
+  const cancellation = { id: 'cancel', actor: 'member-a', text: '报名页暂停发布，这处错字先别改了，这项撤销。', replyTo: job.id }
+  const h = await harness(async (phase, _input, effort, signal) => {
+    if (phase === 'consider') return accept
+    expect(phase).toBe('work')
+    if (effort === 'off') return { needsReview: false, decision: { action: 'unclaimed', confidence } }
+    started.resolve()
+    await Promise.race([reviewed.promise, new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }))])
+    return { action: 'claimed', confidence, evidence: citation(cancellation.id, cancellation.text) }
+  }, 'auto', ['copy-fix'], start, undefined, undefined, { paired: true })
+  await h.receive(job)
+  await h.tick(9)
+  h.inbound(cancellation)
+  const deadline = h.tick(10)
+  try {
+    await started.promise
+    expect(h.store.tickets.list()).toMatchObject([{ groupClaim: { state: 'waiting' }, assignments: [] }])
+    expect(h.launched).toEqual([])
+    expect(h.sent).toEqual([])
+  } finally { reviewed.resolve() }
+  await deadline
+  await h.receive(job)
+  expect(h.store.tickets.list()).toMatchObject([{ groupClaim: { state: 'closed' }, ended: { outcome: 'dropped' }, assignments: [] }])
+  expect(h.launched).toEqual([])
+  expect(h.sent).toEqual([])
+})
+
 it.each(['I19-P3', 'I19-P4'])('recovers from a false question closure in %s', async id => {
   const sample = questionVariants.find(variant => variant.id === id)!
   const { origin, later, context } = sample
@@ -669,13 +800,14 @@ it('replays T09 and releases one inferred ticket and one receipt at 10 seconds',
   expect(h.store.keys(KV.schedules.record)).toEqual([])
 })
 
-it('keeps the original ticket when the same member restates its scope in the same topic', async () => {
+it.each(['covered', 'unavailable'])('keeps the original ticket for a restatement when scope review is %s', async result => {
   const equivalent = '对照定稿，把报名网页误写的摊位报明恢复为摊位报名。'
   const h = await harness((phase, input) => phase === 'consider' ? { ...accept, assessment: {
     ...accept.assessment, scope: input.origin.id === 'restated' ? equivalent : correctionScope,
   } } : { action: 'unclaimed', confidence }, 'auto', ['copy-fix'], start, ({ scope, tickets }) => {
     expect(scope).toBe(equivalent)
     expect(tickets).toEqual([{ id: expect.any(String), scope: correctionScope }])
+    if (result === 'unavailable') return { action: 'invalid' }
     return { action: 'covered', ticketId: tickets[0]!.id, quote: '把本项目跳蚤市场报名页的「摊位报明」改成「摊位报名」', confidence }
   })
   await h.receive(job, { topic: 'signup' })

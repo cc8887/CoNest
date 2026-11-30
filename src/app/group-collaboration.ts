@@ -70,8 +70,8 @@ export class GroupCollaboration {
     }
   }
 
-  /** Records evidence before async addressing. Only a definitively unaddressed original can start a new window. */
-  observe(message: GroupMessage): (() => Promise<void>) | undefined {
+  /** Records evidence before async addressing and offers one assessment of the original turn. */
+  observe(message: GroupMessage): ((requireReview?: boolean) => Promise<void>) | undefined {
     const now = this.now(), { lifetime } = this.host
     if (lifetime.aborted || message.scope !== 'group' || !message.participant || !message.messageId || !message.account || !message.conversation
       || !(Math.abs(now - Date.parse(message.at)) <= DISCUSSION) || !this.host.grant(message)) return
@@ -107,10 +107,10 @@ export class GroupCollaboration {
     if (message.replyTo || message.mentions?.length || this.host.paused()) return
     const retained = room
     let used = false
-    return async () => {
+    return async (requireReview = false) => {
       if (used) return
       used = true
-      await this.consider(turn, retained)
+      await this.consider(turn, retained, requireReview)
     }
   }
 
@@ -139,7 +139,7 @@ export class GroupCollaboration {
       && !!grant.work && this.host.store.get(KV.members.trigger(ticket.origin.triggerId)) === grant.work.memberId
   }
 
-  private async consider(turn: Turn, room: Room): Promise<void> {
+  private async consider(turn: Turn, room: Room, requireReview: boolean): Promise<void> {
     const { host } = this, { message } = turn
     if (host.lifetime.aborted) return
     const grant = host.grant(message), settings = host.settings()
@@ -153,9 +153,19 @@ export class GroupCollaboration {
       || host.store.receipts.get(questionId) || (host.store.get(seenQuestion) ?? 0) > this.now()) return
     this.classifying++
     try {
-      const result = await this.model.consider(this.discussion(room, turn), { replies: grant.replies, rules }, grant.model, this.signal())
-      if (host.lifetime.aborted || host.paused() || turn.withdrawn || this.now() >= turn.received + DISCUSSION
-        || this.pending.size >= 64) return
+      const signal = this.signal()
+      const eligible = () => !signal.aborted && !host.paused() && !turn.withdrawn && this.now() < turn.received + DISCUSSION
+        && room.discarded <= turn.order && this.pending.size < 64
+        && JSON.stringify(host.grant(message)) === JSON.stringify(grant) && policyVersion(settings) === policyVersion(host.settings())
+      let discussion = this.discussion(room, turn)
+      let result: Awaited<ReturnType<GroupCollaborationModel['consider']>>
+      for (;;) {
+        result = await this.model.consider(discussion, { replies: grant.replies, rules }, grant.model, signal, requireReview)
+        if (!eligible()) return
+        const latest = this.discussion(room, turn)
+        if (JSON.stringify(discussion) === JSON.stringify(latest)) break
+        discussion = latest
+      }
       const current = host.grant(message)
       if (!current || JSON.stringify(current) !== JSON.stringify(grant)) return
       const base = { turn, room, until: turn.received + WINDOW, expires: turn.received + DISCUSSION }
@@ -172,19 +182,24 @@ export class GroupCollaboration {
         const topic = workTopic(message), until = new Date(base.until).toISOString()
         let coveredBy: string | undefined
         if (outcome.kind === 'accept' && outcome.scope.trim()) {
-          const compared = new Set<string>()
+          const compared = new Map<string, string>()
+          let covered: { id: string; scope: string } | undefined
           for (;;) {
             const tickets = this.topicTickets(message, memberId, topic)
-            coveredBy = tickets.find(ticket => ticket.id === coveredBy || ticket.mandate.scope.trim() === outcome.scope.trim())?.id
+            coveredBy = tickets.find(ticket => ticket.id === covered?.id && ticket.mandate.scope === covered.scope
+              || ticket.mandate.scope.trim() === outcome.scope.trim())?.id
             if (coveredBy) break
-            const batch = tickets.filter(ticket => !compared.has(ticket.id)).slice(0, 8).map(ticket => ({ id: ticket.id, scope: ticket.mandate.scope }))
+            const batch = tickets.filter(ticket => compared.get(ticket.id) !== ticket.mandate.scope).slice(0, 8)
+              .map(ticket => ({ id: ticket.id, scope: ticket.mandate.scope }))
             if (!batch.length) break
-            for (const ticket of batch) compared.add(ticket.id)
+            for (const ticket of batch) compared.set(ticket.id, ticket.scope)
             const match = await this.model.coverage(outcome.scope, batch, grant.model, this.signal())
             if (host.lifetime.aborted || host.paused() || turn.withdrawn || this.now() >= base.expires || this.pending.size >= 64
               || policyVersion(settings) !== policyVersion(host.settings()) || JSON.stringify(host.grant(message)) !== JSON.stringify(grant)) return
-            if (match?.action === 'covered' && batch.some(ticket => ticket.id === match.ticketId && ticket.scope.includes(match.quote))) {
-              coveredBy = match.ticketId
+            if (!match) return
+            if (match.action === 'covered') {
+              covered = batch.find(ticket => ticket.id === match.ticketId && ticket.scope.includes(match.quote))
+              if (!covered) return
             }
             // Read again after the model returns: a ticket may have started, ended, or left the topic meanwhile.
           }

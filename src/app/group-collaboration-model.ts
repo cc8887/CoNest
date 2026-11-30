@@ -48,7 +48,8 @@ export interface GroupDiscussion {
   after: DiscussionTurn[]
 }
 export interface GroupCollaborationModel {
-  consider(input: GroupDiscussion, permissions: { replies: boolean; rules: readonly Rule[] }, model: RoleModel, signal: AbortSignal): Promise<z.infer<typeof candidate> | undefined>
+  consider(input: GroupDiscussion, permissions: { replies: boolean; rules: readonly Rule[] }, model: RoleModel, signal: AbortSignal,
+    requireReview?: boolean): Promise<z.infer<typeof candidate> | undefined>
   coverage(scope: string, tickets: readonly { id: string; scope: string }[], model: RoleModel, signal: AbortSignal): Promise<z.infer<typeof coverage> | undefined>
   question(input: GroupDiscussion, model: RoleModel, signal: AbortSignal): Promise<z.infer<typeof question> | undefined>
   work(input: GroupDiscussion, model: RoleModel, signal: AbortSignal): Promise<z.infer<typeof work> | undefined>
@@ -91,12 +92,31 @@ Accept different wording only when the existing ticket covers the same target an
 Related work, partial overlap, or uncertainty is separate. Return {"action":"separate"}, or return only JSON
 {"action":"covered","ticketId":"exact existing id","quote":"exact supporting excerpt from its scope","confidence":0.95}.`
 
-export function groupCollaborationModel(llm: Pick<Context['llm'], 'stream'>): GroupCollaborationModel {
-  async function run<T>(schema: z.ZodType<T>, system: string, input: unknown, model: RoleModel, signal: AbortSignal): Promise<T | undefined> {
+const bookmark = `A question decision only bookmarks a genuine public question for later silent review. The answer may be unknown,
+or it may already exist in earlier messages. A concrete fact the group needs for its next step is worth bookmarking even if nobody named a bot.
+Use none for a clear exclusion. Check the actual addressee before treating a question as public.`
+const reviewChoice = `This is the fast assessment. Return {"needsReview":boolean,"decision":<the JSON described above>}.
+Set needsReview true when the addressee, intent, facts, claim, or scope require contextual inference, including a public question you would
+otherwise dismiss as ambiguous. Use false only for a clear conclusion with direct evidence. If unsure, request review.`
+const reviewQuestionChoice = `For requests to supply missing facts, use needsReview true if a human replied to only part of the question,
+before might supply an unanswered fact, or after might contain the end of a discussion that leaves a dependency unresolved.
+A decision to wait in any of these cases still needs review. A quotation that merely repeats a human's reply does not settle the missing fact.`
+
+type Llm = Pick<Context['llm'], 'stream'> & Partial<Pick<Context['llm'], 'resolveModelInfo'>>
+
+export function groupCollaborationModel(llm: Llm): GroupCollaborationModel {
+  // The speculative requests have their own slots and never use an executor slot.
+  let reviewing = 0
+  const waiting: (() => void)[] = []
+
+  async function run<T>(schema: z.ZodType<T>, system: string, input: unknown, model: RoleModel, signal: AbortSignal,
+    maxTokens: number | undefined = model.reasoningEffort === 'high' ? undefined : 4096): Promise<T | undefined> {
     let reply = ''
     try {
+      if (signal.aborted) return
       for await (const chunk of llm.stream({ provider: model.provider, model: model.model, system: `${common}\n${system}`, signal,
-        maxTokens: 4096, ...(model.reasoningEffort ? { reasoningEffort: ReasoningEffortId(model.reasoningEffort) } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(model.reasoningEffort ? { reasoningEffort: ReasoningEffortId(model.reasoningEffort) } : {}),
         messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(input) }] }] })) {
         if (chunk.type === 'tool-call-delta') return
         if (chunk.type === 'text-delta') {
@@ -107,21 +127,63 @@ export function groupCollaborationModel(llm: Pick<Context['llm'], 'stream'>): Gr
       }
     } catch { /* Network faults and unusable model output leave the group undisturbed. */ }
   }
+
+  async function reserveReview(signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false
+    if (reviewing < 2) { reviewing++; return true }
+    return new Promise(resolve => {
+      const resume = () => { signal.removeEventListener('abort', cancel); reviewing++; resolve(true) }
+      const cancel = () => {
+        const index = waiting.indexOf(resume)
+        if (index >= 0) waiting.splice(index, 1)
+        resolve(false)
+      }
+      waiting.push(resume)
+      signal.addEventListener('abort', cancel, { once: true })
+    })
+  }
+
+  async function assess<T>(schema: z.ZodType<T>, system: string, input: unknown, model: RoleModel, signal: AbortSignal,
+    options: { requireReview?: boolean; fastGuidance?: string; reviewWhen?: (decision: T) => boolean } = {},
+  ): Promise<{ decision: T | undefined; model: RoleModel }> {
+    const info = await llm.resolveModelInfo?.(model.provider, model.model, signal).catch(() => undefined)
+    const efforts = info?.reasoning?.efforts.map(effort => String(effort.id))
+    if (!efforts?.includes('off') || !efforts.includes('high')) {
+      return { decision: options.requireReview ? undefined : await run(schema, system, input, model, signal, 4096), model }
+    }
+    const fastModel = { ...model, reasoningEffort: 'off' }, slowModel = { ...model, reasoningEffort: 'high' }
+    if (!await reserveReview(signal)) return { decision: undefined, model: slowModel }
+    const cancel = new AbortController()
+    const slowSignal = AbortSignal.any([signal, cancel.signal])
+    const review = run(schema, system, input, slowModel, slowSignal).finally(() => { reviewing--; waiting.shift()?.() })
+    try {
+      const fast = await run(z.object({ needsReview: z.boolean(), decision: schema }).strict(),
+        `${system}\n${reviewChoice}\n${options.fastGuidance ?? ''}`, input,
+        fastModel, AbortSignal.any([signal, AbortSignal.timeout(6000)]))
+      if (fast && !fast.needsReview && !options.requireReview && !options.reviewWhen?.(fast.decision)) {
+        return { decision: fast.decision, model: fastModel }
+      }
+      return { decision: await review, model: slowModel }
+    } finally { cancel.abort() }
+  }
   return {
-    consider: (input, permissions, model, signal) => run(candidate, consider, { ...input, ...permissions }, model, signal),
-    coverage: (scope, tickets, model, signal) => run(coverage, reviewCoverage, { scope, tickets }, model, signal),
+    consider: async (input, permissions, model, signal, requireReview) =>
+      (await assess(candidate, `${consider}\n${bookmark}`, { ...input, ...permissions }, model, signal, { requireReview })).decision,
+    coverage: async (scope, tickets, model, signal) => (await assess(coverage, reviewCoverage, { scope, tickets }, model, signal)).decision,
     async question(input, model, signal) {
-      const proposed = await run(question, reviewQuestion, input, model, signal)
+      const { decision: proposed, model: selected } = await assess(question, reviewQuestion, input, model, signal,
+        { fastGuidance: reviewQuestionChoice })
       if (proposed?.action !== 'close') return proposed
       const supported = ({ id, quote }: z.infer<typeof citation>) => input.after.some(turn => turn.id === id && turn.text.includes(quote))
       if (supported(proposed.evidence)) {
-        const confirmation = await run(verifyQuestionClosure, confirmQuestion, { origin: input.origin, after: input.after }, model, signal)
+        const confirmation = await run(verifyQuestionClosure, confirmQuestion, { origin: input.origin, after: input.after }, selected, signal)
         if (confirmation?.action === 'close' && supported(confirmation.evidence)) return confirmation
         if (confirmation?.action === 'wait') return confirmation
         if (confirmation?.action !== 'open') return
       }
-      if (!signal.aborted) return run(helpQuestion, retryQuestion, input, model, signal)
+      if (!signal.aborted) return run(helpQuestion, retryQuestion, input, selected, signal)
     },
-    work: (input, model, signal) => run(work, reviewWork, input, model, signal),
+    work: async (input, model, signal) => (await assess(work, reviewWork, input, model, signal,
+      { reviewWhen: decision => decision.action === 'unclaimed' })).decision,
   }
 }

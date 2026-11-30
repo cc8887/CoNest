@@ -19,6 +19,11 @@
           - id: hy4-flash
             input: [text]
             maxTokens: 16384
+            reasoningEfforts:
+              off: no_think
+              high: high
+            compat:
+              supportsReasoningEffort: true
           - id: hy4
             input: [text]
             maxTokens: 16384

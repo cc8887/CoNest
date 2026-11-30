@@ -9,6 +9,12 @@ export const GroupJudgmentSchema = z.object({
 export type GroupJudgment = z.infer<typeof GroupJudgmentSchema>
 export type GroupAddress = { botId: string; via: 'mention' | 'reply' | 'waiting' | 'name' | 'semantic'; confidence?: number }
 
+/** A doubtful untargeted judgment can only open a speculative review. */
+export function groupObservationMode(result: GroupJudgment | undefined): 'open' | 'review' | undefined {
+  if (result?.targetBotId != null) return
+  return result && !result.respond && result.confidence >= 0.85 ? 'open' : 'review'
+}
+
 export interface GroupReference { senderIds: readonly string[]; bot: boolean; mentions: readonly string[] }
 interface GroupMessage { senderId: string; text: string; mentions: readonly string[]; hasParent: boolean }
 interface GroupRouting {

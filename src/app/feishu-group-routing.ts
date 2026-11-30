@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { key, latestAssignment, threadKey, type ReceiveResult, type Trigger } from '../core/index.ts'
 import type { FeishuBot } from '../deployment.ts'
 import type { Commands } from '../infra/commands.ts'
-import { groupAddress, type GroupBot } from '../ingress/group-address.ts'
+import { groupAddress, groupObservationMode, type GroupBot } from '../ingress/group-address.ts'
 import type { RoleModel } from '../policy.ts'
 import type { FeishuConfig } from '../sources/feishu.ts'
 import { feishuAddressContext, feishuAddressReference } from '../sources/feishu-read.ts'
@@ -47,7 +47,7 @@ export class FeishuGroupRouting {
 
   receive(trigger: Trigger, live: boolean, config: FeishuConfig, chat: Chat, bot: FeishuBot, evalModel: RoleModel | null,
     authorized: () => boolean, accept: (trigger: Trigger) => ReceiveResult, storedId = trigger.id,
-    open?: () => Promise<void>): ReceiveResult | Promise<ReceiveResult> {
+    open?: (requireReview?: boolean) => Promise<void>): ReceiveResult | Promise<ReceiveResult> {
     const ref = feishuRef(trigger)
     if (!trigger.human || trigger.actor.source !== 'feishu' || !trigger.actor.id || this.lifetime.aborted || !ref
       || !/^om_[A-Za-z0-9_-]+$/.test(ref.messageId) || feishuTriggerId(ref.messageId) !== trigger.id
@@ -69,15 +69,17 @@ export class FeishuGroupRouting {
     const commands = this.commands.withSignal(signal)
     const model = config.groupModel && config.groupModelProvider ? { provider: config.groupModelProvider, model: config.groupModel } : evalModel
     const hasTopic = bots.length > 1 && typeof trigger.meta.rootId === 'string' && trigger.meta.rootId !== ref.messageId
-    let openToGroup = false
+    let observation: ReturnType<typeof groupObservationMode>
     const decision = groupAddress({ senderId: trigger.actor.id, text: trigger.text, mentions, hasParent: typeof trigger.meta.parentId === 'string' }, {
       bots, localBotId: bot.appId, autonomousBotId, history: !live || !fresh,
       parent: () => feishuAddressReference(commands, trigger, 'parent'),
       ...(hasTopic ? { root: () => feishuAddressReference(commands, trigger, 'root') } : {}), waiting: () => this.waiting(trigger),
       classify: async () => {
         if (!model) return
-        const result = await classifyGroupAddress(this.llm, model, trigger, bots, await feishuAddressContext(commands, trigger), signal)
-        openToGroup = !!result && !result.respond && result.targetBotId === null && result.confidence >= 0.85
+        const previous = await feishuAddressContext(commands, trigger)
+        observation = 'review'
+        const result = await classifyGroupAddress(this.llm, model, trigger, bots, previous, signal)
+        observation = groupObservationMode(result)
         return result
       },
     }).catch(() => undefined).then(address => {
@@ -85,7 +87,7 @@ export class FeishuGroupRouting {
       if (address?.botId === bot.appId && !signal.aborted) {
         return accept({ ...trigger, addressed: address.via === 'mention' ? 'mention' : 'group', meta: { ...trigger.meta, groupAddress: address } })
       }
-      if (!address && openToGroup && !signal.aborted) void open?.()
+      if (!address && observation && (observation === 'review' || !signal.aborted)) void open?.(observation === 'review')
       if (live) {
         this.silent.delete(trigger.id)
         this.silent.set(trigger.id, Date.now() + MAX_AGE)

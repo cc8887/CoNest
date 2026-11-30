@@ -142,7 +142,7 @@ I19 只接受提问后的人类消息作为关闭依据。初步判定关闭时�
 
 `pnpm test:offline` 保留原有 55 条回放，并执行 50 条变体的宿主断言。模型判断使用固定输出，核验权限、时钟、原工单关联、入队及投递。只跑新增断言用 `pnpm test:offline -t 'script assertions'`。
 
-`node scripts/proactive-semantic-eval.mjs` 按 `production` 配置运行 50 条变体三轮。前台的寻址、准入、问题复核、认领和范围覆盖使用 `hy4-flash`。每轮另跑一条 `hy4` 执行合成改字工单的前后台交接，不计入 150 条语义试验。运行在 `.artifacts` 生成原始响应、耗时、断言和报告。对保留的记录重新汇总可使用 `node scripts/proactive-semantic-eval.mjs --report <运行目录>`，无需再次调用模型。
+`node scripts/proactive-semantic-eval.mjs` 按 `production` 配置运行 50 条变体三轮。前台寻址使用 `hy4-flash` 的 `no_think`，候选准入、问题复核、认领和范围覆盖同时试跑 `no_think` 与 `high`，由快评的 `needsReview` 和宿主寻址结果决定是否等待慢评。每轮另跑一条 `hy4` 执行合成改字工单的前后台交接，不计入 150 条语义试验。运行在 `.artifacts` 生成原始响应、耗时、断言和报告。模型用量随响应提供时记录推理 token 数。对保留的记录重新汇总可使用 `node scripts/proactive-semantic-eval.mjs --report <运行目录>`，无需再次调用模型。
 
 `node scripts/proactive-semantic-eval.mjs --compare-address-tokens` 在同一执行中交错运行 512 与 1024 两档，每档重复三轮，寻址截止固定为 6 秒。报告包含供应商截断率、6 秒内生产解析通过率、严格端到端通过率和真实耗时。两档各有独立的请求记录和失败明细。使用 `node scripts/proactive-semantic-eval.mjs --compare-address-tokens --report <运行目录>` 可重新生成对比报告。
 

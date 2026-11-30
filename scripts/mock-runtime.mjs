@@ -69,6 +69,7 @@ const model = createServer(async (req, res) => {
     assert.equal(body.stream, true)
     const isWorker = body.tools?.some(item => item.function?.name === 'orchestrator_report')
     assert.equal(body.model, isWorker ? 'hy4' : 'hy4-flash')
+    assert.equal(body.reasoning_effort, isWorker ? undefined : 'no_think', 'Reasoning control changed the wrong model route')
     requests.push(body)
     const requestNumber = requests.length
     const jitter = Number(process.env.CONEST_MOCK_JITTER_MS || 0)
