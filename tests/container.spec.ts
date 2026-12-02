@@ -50,11 +50,15 @@ it('bootstraps an empty web-enrollment Store on first start without requiring an
   // Build the real initializer into this isolated app; clean checkouts have no lib before pnpm check's build phase.
   await build({ config: false, entry: { 'weixin-setup': resolve('src/weixin-setup.ts') }, outDir: join(app, 'lib'), format: 'esm', platform: 'node',
     target: 'es2024', fixedExtension: false, dts: false, logLevel: 'silent', deps: { alwaysBundle: [/^(?!node:)/] } })
-  const dsh = join(app, 'mock-dsh.mjs'); writeFileSync(dsh, 'console.log("DSH fixture started")')
-  const result = run('start', { CONEST_TEST_API_KEY: 'private-bootstrap-key', CONEST_DSH_BIN: dsh })
+  mkdirSync(join(data, 'secrets'), { recursive: true })
+  writeFileSync(join(data, 'secrets/model-test.env'), 'DEEPSEEK_API_KEY=fixture-web-key\n', { mode: 0o600 })
+  const dsh = join(app, 'mock-dsh.mjs')
+  writeFileSync(dsh, 'if (process.env.DEEPSEEK_API_KEY !== "fixture-web-key") process.exit(1)\nconsole.log("DSH fixture started")')
+  const result = run('start', { CONEST_TEST_API_KEY: 'private-bootstrap-key', DEEPSEEK_API_KEY: '', CONEST_DSH_BIN: dsh })
   expect(result.status, result.stderr).toBe(0)
   expect(result.stdout).toContain('DSH fixture started')
   expect(result.stdout + result.stderr).not.toContain('private-bootstrap-key')
+  expect(result.stdout + result.stderr).not.toContain('fixture-web-key')
   expect(existsSync(join(data, 'weixin-account.json'))).toBe(false)
   const store = new Store(join(data, 'runtime/orchestrator.sqlite'))
   try {

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { vi, type Mock } from 'vitest'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { Runtime } from '../../src/app/runtime.ts'
+import { MEMBER_PRESET } from '../../src/app/sessions.ts'
 import { Store } from '../../src/app/store.ts'
 import { SettingsSchema } from '../../src/policy.ts'
 import { createFeishuKind, feishuKind, feishuTrigger } from '../../src/sources/feishu.ts'
@@ -33,8 +34,9 @@ export function feishu(id: string, text: string, overrides: Record<string, unkno
 }
 
 type RegisteredTool = { name: string; execute: (args: unknown, execution: { signal: AbortSignal }) => Promise<unknown> }
+type ToolGuard = (call: { name: string; arguments: unknown }) => string | undefined
 type FakeAgent = {
-  id: string; status: string; inbox: { nextTurn: UserMessage[]; nextStep: UserMessage[] }
+  id: string; ctx: Context; status: string; inbox: { nextTurn: UserMessage[]; nextStep: UserMessage[] }
   cancel: Mock; inject: Mock<(message: UserMessage) => void>; steer: Mock<(message: UserMessage) => void>; followup: Mock<(message: UserMessage) => void>
 }
 /** A text message, as DSH's job tools and subagents send their notices. */
@@ -141,6 +143,7 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
  */
 export async function startRuntime(seed?: (store: Store) => void, options: { database?: string; stateDir?: string; members?: readonly string[]; portal?: boolean;
   requireFollowUpApproval?: boolean;
+  existingSessions?: ReadonlyMap<string, string>;
   weixin?: WeixinClient; llmStream?: Context['llm']['stream']; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory;
   feishuReply?: FeishuReply; privateTurnTiming?: PrivateTurnTiming } = {}) {
   const directory = options.stateDir ?? mkdtempSync(join(tmpdir(), 'orchestrator-host-'))
@@ -178,17 +181,34 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
   /** Each Session's next step, which takes the messages that wait for one. */
   const steps = new Map<string, () => void>(), claims = new Map<string, () => void>()
   const tools = new Map<string, Map<string, RegisteredTool>>()
+  const toolPolicies = new Map<string, { guards: Set<ToolGuard>; restrictions: Set<{ allow: string[] }> }>()
   const deliveries = vi.fn<(request: Delivery) => void>()
   let http!: HttpHandler
   const resolveDefault = async (id: string) => agents.has(id) ? { agent: agents.get(id) } : { error: { code: 'session/not-found' } }
   const controller = {
-    create: vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    create: vi.fn(async ({ sessionId, agentPreset }: { sessionId: string; agentPreset?: string }) => {
       if (agents.has(sessionId)) return
       const agentCtx = new Context()
       const sessionTools = new Map<string, RegisteredTool>()
       tools.set(sessionId, sessionTools)
       const register = (tool: RegisteredTool) => { sessionTools.set(tool.name, tool); return () => sessionTools.delete(tool.name) }
-      agentCtx.reflect.provide('tools', { register, get: () => undefined, restrict: vi.fn(() => () => {}), guard: vi.fn(() => () => {}) })
+      const guards = new Set<ToolGuard>(), restrictions = new Set<{ allow: string[] }>()
+      toolPolicies.set(sessionId, { guards, restrictions })
+      const inherited = new Set<string>()
+      if (agentPreset === 'standard' || agentPreset === MEMBER_PRESET) {
+        inherited.add('web_search')
+        inherited.add('web_fetch')
+      }
+      if (agentPreset === 'standard') for (const name of ['bash', 'read', 'read_image']) inherited.add(name)
+      agentCtx.reflect.provide('tools', { register,
+        get: (name: string) => inherited.has(name) ? { name } : undefined,
+        restrict: (rule: { allow: string[] }) => {
+          const unknown = rule.allow.filter(name => !inherited.has(name))
+          if (unknown.length) throw new Error(`tools.restrict() names unknown inherited tools ${unknown.join(', ')}`)
+          restrictions.add(rule); return () => { restrictions.delete(rule) }
+        },
+        guard: (check: ToolGuard) => { guards.add(check); return () => { guards.delete(check) } },
+      })
       agentCtx.reflect.provide('skills', { register: () => () => {} })
       agentCtx.reflect.provide('systemPrompt', { section: () => () => {} })
       const inbox = { nextTurn: [] as UserMessage[], nextStep: [] as UserMessage[],
@@ -224,7 +244,7 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
         turn++
         take(true)
       })
-      const session = { id: sessionId, snapshotEvents: () => [], requestHeader: () => undefined, append: vi.fn() }
+      const session = { id: sessionId, header: { agentPreset }, snapshotEvents: () => [], requestHeader: () => undefined, append: vi.fn() }
       let status = 'idle'
       const idle: (() => void)[] = []
       // A cancel drops the inbox unless kept, and the turn it stops ends a moment later, which DSH says.
@@ -247,6 +267,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
     selectModel: vi.fn(async () => {}), resolveAgent: vi.fn(resolveDefault), rename: vi.fn(async () => {}),
     prompt: vi.fn(() => { throw new Error('Plugin delivery must not use user RPC') }),
   }
+  for (const [sessionId, agentPreset] of options.existingSessions ?? []) await controller.create({ sessionId, agentPreset })
+  controller.create.mockClear()
   const sessionQuery = { observeSession: vi.fn(async () => ({ events: [], [Symbol.dispose]: () => {} })) }
   const reader = { read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} }
   const persistence = { flush: vi.fn(async () => {}), open: vi.fn(async () => reader) }
@@ -332,7 +354,7 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
   const step = (sessionId: string) => { steps.get(sessionId)!() }
   /** A step of the worker claims what waits for it, and is cut off before the Session took it. */
   const claim = (sessionId: string) => { claims.get(sessionId)!() }
-  return { runtime, ctx, directory, agents, tools, deliveries, relays, candidates, runTool, route, acceptedTicket, api, registration, controller, sessionQuery, subprocess, hooks, resolveDefault, stop,
+  return { runtime, ctx, directory, agents, tools, toolPolicies, deliveries, relays, candidates, runTool, route, acceptedTicket, api, registration, controller, sessionQuery, subprocess, hooks, resolveDefault, stop,
     jobs, subagents, step, claim }
 }
 export type Host = Awaited<ReturnType<typeof startRuntime>>

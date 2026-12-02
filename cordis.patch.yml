@@ -1,6 +1,18 @@
 # dsh-superagent bundle layer: inserts the plugins without configuration, and the agent presets its Sessions run under. The
 # profile supplies the `dsh-superagent` entry's stateDir (see docs/006-deployment.md and examples/profile.cordis.patch.yml); the plugin
 # refuses to start without stateDir.
+- id: web
+  config:
+    searchProvider: deepseek-search-api
+    fetchProvider: deepseek-fetch-api
+- id: web-deepseek-api
+  config:
+    searchApiKeyEnv: DEEPSEEK_API_KEY
+    fetchApiKeyEnv: DEEPSEEK_API_KEY
+    sendOriginalQuestion: false
+# This profile shares the host network. Member-supplied URLs are fetched by the remote provider.
+- id: web-fetch-http
+  disabled: true
 - insert:
     - id: dsh-superagent
       name: dsh-superagent
@@ -13,8 +25,8 @@
     - id: dsh-superagent-weixin
       name: dsh-superagent/weixin-watch
       disabled: false
-    # Member routers and workers differ by the tools registered in their Agent scopes.
-    # Both need time context and compaction without mounting host execution plugins.
+    # The member Session keeps this preset across restarts. Only a personal ticket worker
+    # inherits the two provider-backed web tools through its CoNest tool restriction.
     - id: dsh-superagent-member-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -40,6 +52,11 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              search: true
+              fetch: true
     # The agent preset of every Executor Session (WORKER_PRESET in src/app/sessions.ts); the main Session has its own, below.
     # It is DSH's `standard` preset with only what a worker needs, and a shell whose foreground command moves to a background job
     # after 5 seconds, so a long command does not hold back a person's message, which the Session takes at its next step. Left

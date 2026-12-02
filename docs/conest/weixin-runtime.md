@@ -102,7 +102,11 @@ dsh plugin --profile conest add "link:$PWD"
 ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-superagent"]
 ```
 
-将[微信 profile 示例](../../examples/weixin.profile.cordis.patch.yml)复制为该 profile 的 `cordis.patch.yml`，将 `stateDir` 替换为初始化时的绝对路径。不要覆盖已有生产 profile。示例只有文本输入和 SuperAgent 工单工具；worker/router 的 `plugins: []` 不加载宿主 shell、文件或子 Agent 工具。完整 preset 配置必须保留 `id` 和 `name`。
+将[微信 profile 示例](../../examples/weixin.profile.cordis.patch.yml)复制为该 profile 的 `cordis.patch.yml`，将 `stateDir` 替换为初始化时的绝对路径。已有生产 profile 请保留原设置。成员使用专用 preset，旧单 owner 模式的 worker/router 仍使用示例中各自的 `plugins: []`。
+
+个人工单默认获准使用 `web_search` 检索来源、用 `web_fetch` 读取网页。请在启动 DSH 的私有环境中配置独立的 `DEEPSEEK_API_KEY`，例如加入下方启动命令使用的仓库外 env 文件。密钥可用时，成员可以在微信或个人空间发起调研工单，后台模型仍使用 hy4。缺少搜索凭据时，DSH 会在模型工具列表中隐藏这两项，普通工单仍可运行。
+
+CoNest 默认使用 DeepSeek Search API 和远程 Fetch API。搜索服务接收检索词，`sendOriginalQuestion: false` 关闭另外附送原始提示；取页服务接收目标 URL。本机 HTTP 抓取器在该 profile 中禁用。来源与正文作为外部资料返回给获授权的工单。
 
 供应商使用 `openai-completions`，示例声明 `hy4-flash` 和 `hy4`，凭证来自环境变量 `CONEST_TEST_API_KEY`。DSH pi-ai 使用流式请求。旧版主 Runtime 曾在 4096 token 上限内耗尽额度，因此示例将输出上限设为 16384，初始化使用 600 秒评估期限。既有部署的超时时间可在管理面板的评估设置中调整。
 
@@ -158,7 +162,7 @@ node --env-file="$HOME/.config/conest/model-test.env" \
 - 发送分段有稳定客户端 id。本地 `sending` / `uncertain` 状态阻止盲目重发；网络错误不等于手机未收到。先核实手机，再由操作者处理投递记录，当前没有自动修复不确定回执的命令。
 - 凭证文件轮询锁是同主机同路径的租约；无法阻止另一台机器或复制凭证后的另一路径轮询。迁移前明确停止旧实例。
 - 模型输出额度耗尽、供应商错误或评估超时可在 Session 和管理面板查看；修复配置后重启，再重新评估原 Trigger。不要删除已有数据库来掩盖失败。
-- 权限预设仍为上游的 `danger-full-access`，没有 OS 沙箱。成员模式由宿主限制为工单工具并检查范围；不提供任意 shell、文件或子 Agent 执行。成员记忆共享、工单共享与群授权仍为后续能力。
+- 权限预设仍为上游的 `danger-full-access`。成员模式按工单检查访问范围，个人工单执行器可用托管搜索和网页读取；宿主 shell、文件与子 Agent 工具继续受限。成员记忆共享、工单共享与群授权仍为后续能力。
 
 ## 验证记录
 

@@ -6,7 +6,14 @@ import { expect, it } from 'vitest'
 import { MEMBER_PRESET, ROUTER_PRESET, WORKER_PRESET } from '../src/app/sessions.ts'
 
 interface Row { id?: string; name: string; disabled?: unknown; config?: Record<string, unknown> & { plugins?: Row[] } | Row[] }
-/** The patch as DSH reads it: Cordis's include plugin parses `!!js` scalars, and applies the inserts to an entry list. */
+/** The DSH base rows overridden by the CoNest bundle, with their original routing defaults. */
+const webBase = [
+  { id: 'web', name: '@deepseek-ai/dsh-web', config: { fetchProvider: 'http' } },
+  { id: 'web-deepseek-api', name: '@deepseek-ai/dsh-web-deepseek-api' },
+  { id: 'web-fetch-http', name: '@deepseek-ai/dsh-web-fetch-http' },
+]
+
+/** Cordis parses the production YAML and applies it to the same named rows provided by DSH. */
 async function patched(): Promise<Row[]> {
   const cordis = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/cordis/package.json'))
   const include = cordis.resolve('@deepseek-ai/cordis-plugin-include')
@@ -15,7 +22,7 @@ async function patched(): Promise<Row[]> {
   const yaml = await import(createRequire(include).resolve('js-yaml')) as { load(text: string, options: { schema: unknown }): unknown }
   const patches = yaml.load(readFileSync(join(import.meta.dirname, '..', 'cordis.patch.yml'), 'utf8'), { schema: entryListSchema }) as unknown[]
   const warnings: string[] = []
-  const rows = applyEntryPatches([], patches, message => { warnings.push(message) })
+  const rows = applyEntryPatches(webBase, patches, message => { warnings.push(message) })
   expect(warnings).toEqual([])
   return rows
 }
@@ -28,7 +35,7 @@ const presetOf = (rows: readonly Row[], id: string) => rows.map(row => row.confi
 
 it('defines the worker preset Executor Sessions run under, with a shell that moves long commands to the background', async () => {
   const rows = await patched()
-  expect(rows.map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-feishu', 'dsh-superagent-weixin', 'dsh-superagent-member-preset', 'dsh-superagent-worker-preset',
+  expect(rows.filter(row => row.id?.startsWith('dsh-superagent')).map(row => row.id)).toEqual(['dsh-superagent', 'dsh-superagent-github', 'dsh-superagent-feishu', 'dsh-superagent-weixin', 'dsh-superagent-member-preset', 'dsh-superagent-worker-preset',
     'dsh-superagent-router-preset'])
   const preset = presetOf(rows, WORKER_PRESET)
   expect(preset.id).toBe(WORKER_PRESET)
@@ -51,11 +58,20 @@ it('defines the worker preset Executor Sessions run under, with a shell that mov
     '@deepseek-ai/dsh-tool-workflow', '@deepseek-ai/dsh-workflow-ptc']) expect(names).not.toContain(name)
 })
 
-it('mounts time context and compaction for member Sessions without mounting tools', async () => {
-  const preset = presetOf(await patched(), MEMBER_PRESET)
-  expect(flat(preset.plugins).map(row => row.name)).toEqual([
+it('mounts native web tools for member Sessions and selects remote retrieval with no original question forwarding', async () => {
+  const rows = await patched(), plugins = flat(presetOf(rows, MEMBER_PRESET).plugins)
+  expect(plugins.map(row => row.name)).toEqual([
     '@deepseek-ai/dsh-time-context', 'cordis:group', '@deepseek-ai/dsh-compaction-basic', '@deepseek-ai/dsh-compaction-tool-result-pruner',
+    '@deepseek-ai/dsh-tool-web',
   ])
+  const webTools = plugins.find(row => row.name === '@deepseek-ai/dsh-tool-web')!
+  expect(webTools.disabled).not.toBe(true)
+  expect(webTools.config).toMatchObject({ search: true, fetch: true })
+  expect(rows.find(row => row.id === 'web')?.config).toMatchObject({ searchProvider: 'deepseek-search-api', fetchProvider: 'deepseek-fetch-api' })
+  expect(rows.find(row => row.id === 'web-deepseek-api')?.config).toMatchObject({
+    searchApiKeyEnv: 'DEEPSEEK_API_KEY', fetchApiKeyEnv: 'DEEPSEEK_API_KEY', sendOriginalQuestion: false,
+  })
+  expect(rows.find(row => row.id === 'web-fetch-http')?.disabled).toBe(true)
 })
 
 it('defines the router preset the main Session runs under: the worker\'s 5-second shell and job waits, and only the tools it uses', async () => {

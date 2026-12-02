@@ -30,6 +30,8 @@ chmod 600 secrets/model-test.env
 
 在本机编辑 `secrets/model-test.env`，填写已有 Tencent API key。模型供应商为 `https://copilot.tencent.com/v2/`，协议为 `openai-completions`。从当前源码初始化的新成员模式用 `hy4-flash` 作为前台模型，`hy4` 作为后台模型。旧数据卷的设置按微信 Runtime 文档升级。镜像不带真实凭证，PIN 和 key 不要贴到聊天中。Docker 管理员能访问容器环境，部署主机须可信。
 
+用包含网页工具改动的源码构建镜像后，可在同一私有 env 文件中加入独立的 `DEEPSEEK_API_KEY`，再重建容器使环境变量生效。个人工单执行器默认获准调用托管搜索和网页读取。缺少该凭据时，其他工单仍可执行。
+
 DSH 管理服务要求回环监听，Compose 沿用 Linux `network_mode: host`，共享容器引擎宿主网络，不做桥接端口映射。Docker Desktop 需启用 host networking（4.34+）；Windows/WSL/Podman 到宿主的网络路径仍需现场验证。
 
 ```bash
@@ -71,7 +73,7 @@ docker compose up -d
 
 `down` 保留数据；`down -v` 会删除卷，不是普通停止或升级命令。旧 `init`、`init-members` 和 M0 命令保留兼容，单 owner 路径见旧版 Release 的部署说明。
 
-Compose 使用非 root UID 1000、只读根文件系统、noexec 临时目录、2 个 CPU 和 2 GB 内存，无宿主目录或 Docker socket 挂载。成员模式只开放受宿主检查的工单工具；底层 DSH 权限预设仍为 `danger-full-access`，不构成 OS 沙箱。2 GB 是初始配置，不是 N100 的容量保证。
+Compose 使用非 root UID 1000、只读根文件系统、noexec 临时目录、2 个 CPU 和 2 GB 内存，无宿主目录或 Docker socket 挂载。成员工具受宿主检查，配置网页凭据后，个人工单可使用托管搜索和取页。底层 DSH 权限预设仍为 `danger-full-access`，不构成 OS 沙箱。2 GB 是初始配置，不是 N100 的容量保证。
 
 ## 本地构建与验收
 

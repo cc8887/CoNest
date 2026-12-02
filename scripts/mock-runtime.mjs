@@ -1,4 +1,4 @@
-/** Offline native deployment: real DSH CLI/Loop/pi-ai/Runtime/SQLite; only Weixin transport and model responses are fake. */
+/** Offline native deployment with local fixtures for Weixin, model inference and web research. */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { readModelRequest } from './mock-http.mjs'
+import { expectedResearch, isResearchTask, researchKey, researchMember, researchQuestion, researchResponse, researchToolCall } from './mock-web-research.mjs'
 
 process.umask(0o077)
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -56,16 +57,29 @@ const workerTools = [
   'orchestrator_read', 'orchestrator_ack', 'orchestrator_thread_unrelated', 'orchestrator_thread_follow',
   'orchestrator_trigger_handback', 'orchestrator_report',
 ].sort()
+const researchWorkerTools = [...workerTools, 'web_search', 'web_fetch'].sort()
+const researchOperations = []
+let researchEnabled
 const questionTickets = new Map(), holds = new Set()
 let holdWorkers = true, heldMember, attemptedForeignRead = false, modelError
 let processHandle, processExit, runtimeLog = '', origin, token, operatorCookie = ''
 const textOf = value => typeof value === 'string' ? value : (value ?? []).filter(block => block.type === 'text').map(block => block.text).join('')
 const question = member => `MOCK_QUESTION_${member}：请确认清单格式。`
-const finalText = (member, task) => `MOCK_RESULT_${member}_${task}：身份校验、任务执行、结果回传。`
+const finalText = (member, task) => `MOCK_RESULT_${member}_${task}：${isResearchTask(member, task) ? expectedResearch : '身份校验、任务执行、结果回传。'}`
 const model = createServer(async (req, res) => {
   try {
-    assert.equal(req.url, '/v2/chat/completions')
     const body = await readModelRequest(req)
+    if (req.url.startsWith('/mock-research/')) {
+      assert.equal(req.method, 'POST')
+      assert(researchEnabled)
+      const operation = req.url.slice('/mock-research/'.length)
+      const result = researchResponse(operation, body, req.headers.authorization)
+      researchOperations.push(operation)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(result))
+      return
+    }
+    assert.equal(req.url, '/v2/chat/completions')
     assert.equal(body.stream, true)
     const isWorker = body.tools?.some(item => item.function?.name === 'orchestrator_report')
     assert.equal(body.model, isWorker ? 'hy4' : 'hy4-flash')
@@ -81,12 +95,15 @@ const model = createServer(async (req, res) => {
     assert.equal(owners.size, 1, 'A model request mixed private member contexts or lost its owner')
     assert(!content.includes('MOCK_INTRUDER'), 'An unbound sender reached a model')
     const member = [...owners][0]
+    assert(!content.includes(researchKey), 'A provider credential reached the model')
+    if (member !== researchMember) assert(!content.includes('observatory.example'), 'Research results reached another member')
     for (const marker of content.matchAll(/MOCK_(?:PRIVATE|TASK|WAITING|QUESTION|RESULT|ACK|FOLLOWUP)_(\d+)/g))
       assert.equal(Number(marker[1]), member, 'Another member task/report reached this model request')
     for (let other = 0; other < users.length; other++) if (other !== member) {
       assert(!content.includes(users[other]) && !content.includes(accounts[other].id), 'Another member identity reached this model request')
     }
-    assert.deepEqual(body.tools.map(tool => tool.function?.name).sort(), isWorker ? workerTools : routerTools,
+    const expectedWorkerTools = researchEnabled ? researchWorkerTools : workerTools
+    assert.deepEqual(body.tools.map(tool => tool.function?.name).sort(), isWorker ? expectedWorkerTools : routerTools,
       'Final model request contained an unexpected tool set')
     const cards = messages.filter(item => item.role === 'user').flatMap(item => {
       try { return [JSON.parse(textOf(item.content))] } catch { return [] }
@@ -101,8 +118,10 @@ const model = createServer(async (req, res) => {
         await new Promise(resolve => { holds.add(resolve); res.once('close', () => { holds.delete(resolve); resolve() }) })
         if (res.destroyed) return
       }
-      if (last?.role !== 'tool') {
-        const task = Number(content.match(/MOCK_TASK_\d+_(\d+)/)?.[1] ?? 0)
+      const task = Number(content.match(/MOCK_TASK_\d+_(\d+)/)?.[1] ?? 0)
+      if (isResearchTask(member, task)) {
+        call = researchToolCall(messages, textOf(last?.content))
+      } else if (last?.role !== 'tool') {
         const ready = task > 0 || content.includes('MOCK_FOLLOWUP')
         call = { name: 'orchestrator_report', args: ready
           ? { state: 'ready', summary: finalText(member, task), human_action: null }
@@ -206,10 +225,12 @@ async function tenant(member, action, method = 'GET', body, cookie = tenantCooki
     ...body ? { body: JSON.stringify(body) } : {} })
   return { status: response.status, headers: response.headers, body: await response.json() }
 }
-async function start() {
+async function start(withResearch = true) {
+  researchEnabled = withResearch
   runtimeLog = ''; token = undefined; operatorCookie = ''
   processHandle = spawn(process.execPath, [dsh, '--profile', 'offline', '--no-open'], { cwd: repo,
-    env: { ...process.env, DSH_HOME: join(root, 'dsh'), CONEST_MOCK_ROOT: root, CONEST_MOCK_WEB_ENROLLMENT: webEnrollment ? '1' : '0', CONEST_OFFLINE_MODEL_KEY: 'offline-test-key' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    env: { ...process.env, DSH_HOME: join(root, 'dsh'), CONEST_MOCK_ROOT: root, CONEST_MOCK_WEB_ENROLLMENT: webEnrollment ? '1' : '0',
+      CONEST_OFFLINE_MODEL_KEY: 'offline-test-key', CONEST_OFFLINE_RESEARCH_KEY: withResearch ? researchKey : '' }, stdio: ['ignore', 'pipe', 'pipe'] })
   processExit = new Promise(resolve => processHandle.once('exit', resolve))
   const collect = chunk => { runtimeLog += chunk; const match = runtimeLog.match(/http:\/\/127\.0\.0\.1:(\d+)\/\?token=([\w-]+)/); if (match) { origin = `http://127.0.0.1:${match[1]}`; token = match[2] } }
   processHandle.stdout.on('data', collect); processHandle.stderr.on('data', collect)
@@ -249,12 +270,24 @@ try {
     .replace('apiKeyEnv: CONEST_TEST_API_KEY', 'apiKeyEnv: CONEST_OFFLINE_MODEL_KEY')
     .replace('<absolute private Runtime state directory>', `${JSON.stringify(join(root, 'runtime'))}\n    portalPort: ${portalPort}`)
     .replace('- id: dsh-superagent-weixin\n  disabled: false', '- id: dsh-superagent-weixin\n  disabled: true')
-  writeFileSync(join(profile, 'cordis.patch.yml'), template + `\n- insert:\n    - id: conest-offline-weixin\n      name: ${JSON.stringify(join(repo, 'tests/fixtures/weixin-offline-plugin.mjs'))}\n`)
+  const researchEndpoint = `http://127.0.0.1:${port}/mock-research`
+  writeFileSync(join(profile, 'cordis.patch.yml'), template + `
+- id: web-deepseek-api
+  config:
+    sendOriginalQuestion: false
+    searchBaseURL: ${researchEndpoint}
+    searchApiKeyEnv: CONEST_OFFLINE_RESEARCH_KEY
+    fetchBaseURL: ${researchEndpoint}
+    fetchApiKeyEnv: CONEST_OFFLINE_RESEARCH_KEY
+- insert:
+    - id: conest-offline-weixin
+      name: ${JSON.stringify(join(repo, 'tests/fixtures/weixin-offline-plugin.mjs'))}
+`)
   const init = spawn(process.execPath, [join(repo, 'lib/weixin-setup.js'), '--state-dir', join(root, 'runtime'),
     ...webEnrollment ? ['--web'] : ['--members-file', directoryFile], '--provider', 'conest', '--model', 'hy4'], { stdio: ['ignore', 'pipe', 'pipe'] })
   let initError = ''; init.stderr.on('data', chunk => { initError += chunk })
   assert.equal(await new Promise(resolve => init.once('exit', resolve)), 0, initError)
-  await start()
+  await start(false)
   if (webEnrollment) {
     const names = ['小林', '阿泽', '小雨', '陈晨', '小夏', '远山', '安安', '小满', '明明', '小禾']
     for (let member = 0; member < users.length; member++) {
@@ -280,11 +313,12 @@ try {
     console.log('10 tenants created and QR-confirmed through the web API; credentials and allowlists saved automatically')
   }
   const taskMessages = member => Array.from({ length: 10 }, (_, task) => message(member, `task-${task}`,
-    `MOCK_PRIVATE_${member} MOCK_TASK_${member}_${task}：请创建独立工单生成清单。`))
+    `MOCK_PRIVATE_${member} MOCK_TASK_${member}_${task}：${isResearchTask(member, task) ? researchQuestion : '请创建独立工单生成清单。'}`))
   publish('hundred-tasks', member => [...taskMessages(member), message(member, 'intruder', `MOCK_INTRUDER_${member}`, users[(member + 1) % users.length])])
   const original = await until(async () => { const page = await api('tickets?state=open&limit=1000'); return page.items.length === 100 && page }, '100 Tickets accepted')
   assert.deepEqual((await api('state')).load, { running: 1, queued: 99, maxWorkers: 1 })
   console.log('100 real Tickets admitted: 1 worker running, 99 queued')
+  await until(() => holds.size === 1, 'worker without research credentials')
   await stop(); await start()
   const pending = await api('tickets?state=open&limit=1000')
   assert.deepEqual(new Set(pending.items.map(item => item.id)), new Set(original.items.map(item => item.id)))
@@ -424,6 +458,7 @@ try {
   const sessionFiles = readdirSync(join(root, 'dsh/sessions'), { recursive: true }).map(file => file.replaceAll('\\', '/'))
   for (const router of routers) assert.equal(sessionFiles.filter(file => file.endsWith(`/${router}/session.v4.jsonl.zstd`)).length, 1, 'Private DSH Session was not persisted uniquely')
   assert.equal(modelError, undefined)
+  assert.deepEqual(researchOperations, ['search', 'fetch'], 'Expected one search followed by one fetch for the cited report')
   const evidence = { transport: 'mock iLink', inference: 'local scripted OpenAI SSE (not Tencent hy4)',
     runtime: `native DSH ${dshVersion} + real main Runtime/Engine/SQLite/Session/Loop/pi-ai/outbox`,
     landing: 'signed launch token opens CoNest backend; advanced DSH console remains authenticated',
@@ -431,7 +466,9 @@ try {
     admittedUsers: users.length, privateRouters: new Set(routers).size, tickets: tickets.items.length,
     queuedRestart: { running: 1, queued: 99, maxWorkers: 1 }, foreignRead: 'rejected by real DSH tool execution',
     privateModelContexts: 'one member per request; checked on every model call', attentionFollowupResult: '10 passed',
-    scopedTools: { router: routerTools, worker: workerTools, checkedBeforeAndAfterRestart: true },
+    scopedTools: { router: routerTools, worker: researchWorkerTools, workerWithoutSearchCredential: workerTools, checkedBeforeAndAfterRestart: true },
+    webResearch: { backend: 'local simulated DeepSeek Search/Fetch API', operations: researchOperations,
+      citedResult: expectedResearch, verifiedInReportAndReceipt: true },
     privateTurnProgress: webEnrollment ? 'held worker visible only to its owner; queued tasks have no turn time' : 'web enrollment disabled',
     foregroundChat: { turns: chatPrompts.length, routerModel: 'hy4-flash', workerModel: 'hy4', extraTickets: 0 },
     performance,

@@ -16,6 +16,8 @@ For a candidate with `private_turn`, a `weixin:` thread or `qq_scope: "dm"`, app
 
 - Accept a new ticket only when the member clearly delegates work or asks for a deliverable to be produced. A question about how to do something is usually direct conversation. “How do I plan a weekend trip?” can be answered directly. “Please make me a two-day itinerary with a packing list and send it when ready” delegates a task. If the intent is unclear and the difference matters, ask a brief question in the current private chat.
 
+- When a member asks you to look something up online, verify current facts, or read a public link, route the request to a ticket. The worker can search and read sources when the web provider is configured. Include the question and any supplied URLs in the assignment.
+
 - Attach a reply or change only when it clearly concerns a specific ticket. Read the member's tickets if needed to identify it. A simple status question can be answered from the saved ticket state without attaching it. An explicit stop goes through the normal stop path.
 
 - Continue the conversation while any ticket runs. Acknowledge delegated work via the accept action and let the worker run independently. When a worker sends a result or a question for the member, use the regular result or attention reply.

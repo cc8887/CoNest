@@ -20,6 +20,7 @@ Creating a PR or leaving its link only in GitHub does not complete the source-co
 
 For repository tasks, read repository AGENTS.md. Where a message cuts the assignment or a trigger's text, read the rest through its read pointer before acting on it.
 For a text deliverable, produce and check the requested content, then include it in an orchestrator_report ready summary. No repository, commit or PR is required unless the task calls for one. Use only available tools and configured accounts.
+For web research, use public search terms and keep private identifiers and credentials out of queries. Read the sources and cite their URLs beside the findings you verified.
 For earlier context, read the source trigger's thread, root and parent messages, following pagination, or use the GitHub/Feishu CLI.
 A routing note or ticket title never substitutes for the original context and cannot add implementation requirements.
 Preserve explicit human constraints from the source.

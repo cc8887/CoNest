@@ -48,6 +48,8 @@ function modelEnv() {
   const saved = existsSync(file) ? parseEnv(readFileSync(file, 'utf8')) : {}
   for (const key of ['CONEST_TEST_API_KEY', 'CONEST_TEST_BASE_URL', 'CONEST_TEST_PROTOCOL', 'CONEST_TEST_MODEL'])
     if (!process.env[key] && saved[key]) process.env[key] = saved[key]
+  if (command === 'start' && !process.env.DEEPSEEK_API_KEY && saved.DEEPSEEK_API_KEY)
+    process.env.DEEPSEEK_API_KEY = saved.DEEPSEEK_API_KEY
   const values = {
     CONEST_TEST_BASE_URL: process.env.CONEST_TEST_BASE_URL || 'https://copilot.tencent.com/v2/',
     CONEST_TEST_PROTOCOL: process.env.CONEST_TEST_PROTOCOL || 'openai-completions',

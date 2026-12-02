@@ -31,9 +31,9 @@
 
 网页 `personal` Source 和微信绑定指向相同成员。网页可在未绑定微信时使用；停用微信 Source 不会隐藏本人已拥有的网页任务。来源策略仍是准入条件，可信成员身份不能由模型或浏览器任意指定。
 
-成员模式只开放带宿主检查的工单工具，拒绝继承的 shell、文件、子 Agent、全局设置工具；所有受该 Runtime 管理的 Session 都遵循该限制。`prepare` 等配置由平台操作者负责。底层仍使用上游 `danger-full-access` 权限预设，目录命名和命令包装不是 OS 沙箱。任意代码执行须后续单独设计隔离。
+宿主按成员归属和工单状态检查工具权限。个人工单执行器可调用 DSH 的 `web_search` 和 `web_fetch`，由远程提供方执行。路由器和子 Agent 无此权限，成员会话仍受 shell、文件和全局设置工具限制。`prepare` 等配置由平台操作者负责。底层仍使用上游 `danger-full-access` 权限预设，目录命名和命令包装不是 OS 沙箱。任意代码执行须后续单独设计隔离。
 
-成员模式中新建的受管理 Session 使用 `dsh-superagent-member` preset，包含时间上下文和压缩插件，角色工具由宿主注册到各自的 Agent。已经执行过的 Session 由 DSH 锁定原 preset，恢复时仍经过宿主工具限制和授权检查。个人空间的工单进度可显示当前 worker turn 的耗时，计时来自 DSH 会话事件，工单阶段来自 Store。
+成员模式中新建的受管理 Session 使用 `dsh-superagent-member` preset，包含时间上下文、压缩和 DSH 网页工具。宿主按角色限制可继承的工具，并向各 Agent 注册工单工具。已经执行过的 Session 由 DSH 锁定原 preset，恢复时仍经过宿主工具限制和授权检查。个人空间的工单进度可显示当前 worker turn 的耗时，计时来自 DSH 会话事件，工单阶段来自 Store。
 
 ## 主动跟进授权接口
 

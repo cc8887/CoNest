@@ -185,7 +185,7 @@ CoNest strictly distinguishes verified runtime behavior from planned capabilitie
 | **Boundaries** | On-device N100 & multi-account real Weixin acceptance | Pending | Verified on `linux/amd64` with mock I/O; field verification ongoing |
 
 > [!WARNING]
-> **Security Boundary**: Member mode restricts agents to host-checked ticket tools and excludes host shell/file/subagent tools in the sample profile, but the underlying DSH permission preset remains `danger-full-access` and does **not** constitute an OS sandbox. Review [SECURITY.md](SECURITY.md) before exposing portals beyond localhost.
+> **Security Boundary**: The host checks tool access per ticket. With a separate `DEEPSEEK_API_KEY`, personal ticket workers can search and read public web pages. The sample profile excludes host shell, file and subagent tools. The underlying DSH permission preset remains `danger-full-access` and does **not** constitute an OS sandbox. Review [SECURITY.md](SECURITY.md) before exposing portals beyond localhost.
 
 ---
 

@@ -216,6 +216,64 @@ it('rejects guessed foreign ticket/trigger/thread ids, cross-member routing and 
   expect(h!.runtime.store.tickets.get(ticketB)?.ended).toBeUndefined()
 })
 
+it.each(['member disabled', 'ticket completed'])('restricts web tools to active tenant workers and withholds pending results when %s', async reason => {
+  const f = await fixture(), host = h!, account = f.accounts[0]!
+  const request = message(account, 'research', '查找公开文档并引用原文')
+  f.incoming.set(account.id, [request])
+  await f.poll()
+  const ticket = await f.route(0, weixinTrigger(account, request, true)!.id)
+  const worker = `worker-${ticket}`, agent = host.agents.get(worker)!
+  const policy = host.toolPolicies.get(worker)!
+  const calls = [
+    { name: 'web_search', arguments: { queries: ['公开文档'] } },
+    { name: 'web_fetch', arguments: { url: 'https://example.org/reference' } },
+  ]
+  expect([...policy.restrictions].map(rule => [...rule.allow].sort())).toEqual([['web_fetch', 'web_search']])
+  for (const router of [f.routers[0]!, host.runtime.masterId]) {
+    expect([...host.toolPolicies.get(router)!.restrictions]).toEqual([{ allow: [] }])
+  }
+  for (const call of calls) {
+    for (const session of [f.routers[0]!, host.runtime.masterId, 'worker-unknown', 'unknown-session']) {
+      expect(() => host.runtime.members.checkTool(session, call.name, call.arguments)).toThrow(/inaccessible/i)
+    }
+  }
+  for (const name of ['bash', 'read', 'subagent', 'orchestrator_settings_save']) {
+    expect([...policy.guards].some(guard => guard({ name, arguments: {} })), name).toBe(true)
+  }
+
+  const page = 'private result from the simulated web provider'
+  // A dispatched native provider has already passed the guards. Deliver its return through the same Cordis
+  // post-execute waterfall that precedes publication to the model.
+  const dispatch = async (call: typeof calls[number], provider: Promise<string>) => {
+    for (const guard of policy.guards) expect(guard(call)).toBeUndefined()
+    const text = await provider
+    const result = { isError: false, value: text, content: [{ type: 'text', text }], meta: { preview: text } }
+    return agent.ctx.events.waterfall('tools/post-execute', { ...call, agent, signal: new AbortController().signal },
+      result, async () => ({ kind: 'accept' }))
+  }
+  for (const call of calls) await expect(dispatch(call, Promise.resolve(page))).resolves.toMatchObject({ kind: 'accept' })
+  const release = deferred<string>()
+  const pending = calls.map(call => dispatch(call, release.promise))
+  if (reason === 'member disabled') {
+    const settings = host.runtime.store.settings()
+    const disabled = { ...f.config, members: f.config.members!.map(member =>
+      member.id === 'member-0' ? { ...member, status: 'disabled' as const } : member) }
+    host.runtime.store.saveSettings({ ...settings, sources: { ...settings.sources, weixin: { enabled: true, config: disabled } } })
+  } else {
+    await host.runTool(worker, 'orchestrator_report', { state: 'ready', summary: 'done', human_action: null })
+    f.idle(worker); await host.runtime.idle()
+    await host.runTool(f.routers[0]!, 'orchestrator_reply', { purpose: 'result', ticket_id: ticket, text: 'done' })
+    await host.runtime.pump(); await host.runtime.idle()
+    expect(host.runtime.store.tickets.get(ticket)?.ended?.outcome).toBe('completed')
+  }
+  release.resolve(page)
+  for (const decision of await Promise.all(pending)) {
+    expect(decision).toMatchObject({ kind: 'block', feedback: [expect.objectContaining({ type: 'text' })] })
+    expect(JSON.stringify(decision)).not.toContain(page)
+  }
+  for (const call of calls) expect([...policy.guards].some(guard => guard(call))).toBe(true)
+})
+
 it('settles a private Weixin chat candidate and deduplicates its reply without creating a Ticket', async () => {
   const f = await fixture(), account = f.accounts[0]!, chat = message(account, 'chat', '你喜欢西瓜吗？')
   f.incoming.set(account.id, [chat])

@@ -113,6 +113,42 @@ it('runs two private tenants through HTTP intake, one-slot dispatch, a queued an
   }
 }, 20_000)
 
+it('blocks execution tools in a new member worker and in the same worker restored with the legacy preset', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'conest-offline-tools-'))
+  let host: Host | undefined
+  try {
+    host = await startPersonal([alice], stateDir)
+    const api = personalHttp(host), cookie = await api.login(alice)
+    const ticket = await api.openTicket(alice, cookie, 'restricted-worker', aliceTask)
+    const worker = workerSessionId(ticket)
+    const expectRestricted = (running: Host) => {
+      expect(running.agents.get(worker)?.status).toBe('running')
+      const policy = running.toolPolicies.get(worker)!
+      expect([...policy.restrictions].map(rule => [...rule.allow].sort())).toEqual([['web_fetch', 'web_search']])
+      for (const name of ['bash', 'read', 'read_image', 'subagent', 'orchestrator_settings_save']) {
+        expect(running.tools.get(worker)?.has(name), name).toBe(false)
+        expect([...policy.guards].map(check => check({ name, arguments: {} })), name)
+          .toContain('Unknown or inaccessible member resource')
+      }
+      expect([...policy.guards].map(check => check({ name: 'orchestrator_report', arguments: {} })).filter(Boolean)).toEqual([])
+    }
+    expectRestricted(host)
+    await host.stop()
+    host = undefined
+
+    host = await startRuntime(undefined, { portal: true, stateDir, existingSessions: new Map([[worker, 'standard']]) })
+    await host.runtime.pump()
+    await host.runtime.idle()
+    expect(host.controller.create.mock.calls.some(([input]) => input.sessionId === worker)).toBe(false)
+    expectRestricted(host)
+    await host.runTool(worker, 'orchestrator_report', { state: 'ready', summary: aliceResult, human_action: null })
+    expect((await personalHttp(host).state(alice, cookie)).tasks[0])
+      .toMatchObject({ id: ticket, ended: 'completed', summary: aliceResult })
+  } finally {
+    try { await host?.stop() } finally { rmSync(stateDir, { recursive: true, force: true }) }
+  }
+}, 20_000)
+
 it('needs no approval by default without granting access to another member or a stopped ticket', async () => {
   const host = await startPersonal([alice, bob])
   try {

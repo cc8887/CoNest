@@ -1,5 +1,6 @@
 /** Host-owned membership, immutable identity pins, private routers and model reference authorization in the original Store. */
-import { key, type Ticket, type Trigger } from '../core/index.ts'
+import { key, liveTicket, type Ticket, type Trigger } from '../core/index.ts'
+import { ticketOfSession } from '../executor/dsh.ts'
 import { KV } from '../kv.ts'
 import type { Settings } from '../policy.ts'
 import { WeixinConfigSchema, weixinAccounts, weixinActorId, type WeixinConfig } from '../sources/weixin-config.ts'
@@ -13,6 +14,7 @@ const TASK_TOOLS = new Set(['orchestrator_read', 'orchestrator_route', 'orchestr
   'orchestrator_reply', 'orchestrator_thread_unsubscribe', 'orchestrator_ack', 'orchestrator_thread_unrelated',
   'orchestrator_thread_follow', 'orchestrator_trigger_handback', 'orchestrator_report'])
 const SCHEDULE_TOOLS = new Set(['orchestrator_schedule_create', 'orchestrator_schedule_list', 'orchestrator_schedule_cancel'])
+export const MEMBER_WEB_TOOLS: readonly string[] = ['web_search', 'web_fetch']
 
 /** Owns member grants and router addressing; models supply resource ids, never their own identity or authority. */
 export class Members {
@@ -110,6 +112,16 @@ export class Members {
     const owner = this.sessionOwner(id)
     return owner === SHARED || owner !== DENIED && this.active(owner)
   }
+  /** Durable personal ownership, including while the member is disabled or the ticket is stopped. */
+  ticketMember(ticket: Ticket): string | undefined { return this.store.get(KV.members.trigger(ticket.origin.triggerId)) }
+  /** Only an open ticket's own worker may research on behalf of its active owner. */
+  canResearch(session: string): boolean {
+    const id = ticketOfSession(session)
+    const ticket = id && this.store.tickets.get(id)
+    if (!ticket || !liveTicket(ticket)) return false
+    const owner = this.ticketMember(ticket)
+    return owner !== undefined && this.active(owner)
+  }
   private match(id: string, owner: string): boolean { return owner !== DENIED && this.allowed(id) && this.sessionOwner(id) === owner }
   canTrigger(session: string, id: string): boolean { return this.match(session, this.triggerOwner(id)) }
   canTicket(session: string, id: string): boolean { return this.match(session, this.ticketOwner(id)) }
@@ -181,6 +193,7 @@ export class Members {
   tools(session: string, name: string): boolean {
     if (SCHEDULE_TOOLS.has(name)) return this.isRouter(session)
     if (!this.isolated()) return true
+    if (MEMBER_WEB_TOOLS.includes(name)) return this.canResearch(session)
     if (ADMIN.has(name) || !TASK_TOOLS.has(name)) return false
     if (this.sessionOwner(session) !== SHARED && ['orchestrator_eval', 'orchestrator_eval_read', 'orchestrator_eval_decide'].includes(name)) return false
     return true

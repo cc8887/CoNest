@@ -20,7 +20,7 @@ import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
-import type { Members } from './members.ts'
+import { MEMBER_WEB_TOOLS, type Members } from './members.ts'
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
@@ -91,6 +91,18 @@ function noWait({ name, arguments: input }: { name: string; arguments: unknown }
   }
   if (name === 'job_output' && args.wait === true && (typeof args.timeout_ms === 'number' ? args.timeout_ms > 5_000 : !routed())) return NO_WAIT
   return undefined
+}
+
+/** A preset can mount either web tool. DSH validates inherited names before installing a restriction,
+ * including tools whose provider will become ready later. A per-Agent lookup would miss those tools. */
+function restrictMemberWeb(agent: Agent): () => void {
+  for (const allow of [MEMBER_WEB_TOOLS, ...MEMBER_WEB_TOOLS.map(name => [name])]) {
+    try { return agent.ctx.tools.restrict({ allow }) }
+    catch (error) {
+      if (!(error instanceof Error && /^tools\.restrict\(\) names unknown (?:inherited|global) tools?\b/.test(error.message))) throw error
+    }
+  }
+  return agent.ctx.tools.restrict({ allow: [] })
 }
 
 /**
@@ -336,7 +348,7 @@ export class Sessions {
         agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.
-      binding.disposers.push(...this.workOnly(agent, ticket!.id))
+      binding.disposers.push(...this.workOnly(agent, ticket!))
     }
   }
   /**
@@ -358,15 +370,31 @@ export class Sessions {
    * (see the executor). Read inherited tools through the parent scope, which includes the preset's tools. The global view
    * misses preset tools; the agent's own view also includes local tools such as subagent, which restrict refuses to name.
    */
-  private workOnly(agent: Agent, ticketId: string): (() => void)[] {
-    const store = this.host.store
+  private workOnly(agent: Agent, ticket: Ticket): (() => void)[] {
+    const { store, members } = this.host
     const parent = scopeParentOf(agent)
-    const allow = (this.host.members?.isolated() ? [] : WORK_TOOLS).filter(name => agent.ctx.tools.get(name, parent))
-    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
-      if (this.host.members?.isolated() && !this.host.members.allowed(agent.id)) return 'Member access revoked'
-      const current = store.tickets.get(ticketId)
+    const isolated = members?.isolated() ? members : undefined
+    // The ownership pin survives suspension. Keep the same tool mask when an existing worker resumes;
+    // check the member's current authority at each dispatch and when its asynchronous result returns.
+    const research = isolated && agent.id === workerSessionId(ticket.id) && isolated.ticketMember(ticket)
+    const restriction = research ? restrictMemberWeb(agent)
+      : agent.ctx.tools.restrict({ allow: isolated ? [] : WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent)) })
+    const disposers = [restriction, agent.ctx.tools.guard(() => {
+      if (members?.isolated() && !members.allowed(agent.id)) return 'Member access revoked'
+      const current = store.tickets.get(ticket.id)
       return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
     })]
+    if (isolated && research) {
+      // Block the entire DSH result, including its structured value and presentation metadata, on revocation.
+      disposers.push(agent.ctx.on('tools/post-execute', async (execution, _result, next) => {
+        if (!MEMBER_WEB_TOOLS.includes(execution.name)) return next()
+        const blocked = { kind: 'block' as const, feedback: [{ type: 'text' as const, text: 'Unknown or inaccessible member resource' }] }
+        if (!isolated.canResearch(agent.id)) return blocked
+        const decision = await next()
+        return isolated.canResearch(agent.id) ? decision : blocked
+      }, { prepend: true }))
+    }
+    return disposers
   }
   /**
    * A subagent of an Executor Session, or of one of its subagents, which runs under DSH's `standard` preset with the worker's
@@ -380,8 +408,9 @@ export class Sessions {
       parent = this.ctx.agents.get(parent)?.session.header.parentSession
     }
     const ticketId = parent === undefined ? undefined : ticketOfSession(parent)
-    if (ticketId === undefined || !this.host.store.tickets.get(ticketId)) return
-    this.bindings.set(agent, { disposers: this.workOnly(agent, ticketId), subagent: true })
+    const ticket = ticketId === undefined ? undefined : this.host.store.tickets.get(ticketId)
+    if (!ticket) return
+    this.bindings.set(agent, { disposers: this.workOnly(agent, ticket), subagent: true })
   }
   /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's. */
   private bindSkills(binding: SessionBinding, version: PromptVersion): void {

@@ -18,7 +18,7 @@ CoNest 是 dsh-superagent 研究原型的分叉，当前开发代码已实现成
 
 运行时 `src/app/members.ts` 在原 Store 中保存不可改绑的 bot/owner/member 关联、稳定的私有路由 Session id 和消息归属。成员目录保存在版本化 Source 设置中；工单归属由原始 Trigger 的不可变归属决定。模型不能选择自己的成员身份。工单、Trigger、Thread 和 Decision 的读取及工具写入均经过宿主检查，报告和 Attention 只投递给所属成员。管理面板是持有本机访问凭据的操作者入口，不是成员网页入口。
 
-启用成员模式后，所有受该 Runtime 管理的路由与 worker 都只开放受检查的工单工具，禁用继承的 shell、文件、子 Agent、外部 Source 读取（私有成员）及全局设置工具；即便预设意外加载这些工具，执行 guard 也会拒绝。`prepare` 等宿主配置仍由本机操作者负责。这是当前文本任务的应用权限范围，不是 OS 沙箱；不要据此恢复任意代码执行工具。
+启用成员模式后，宿主检查路由与 worker 的工单工具权限。个人工单执行器可调用 `web_search` 和 `web_fetch`，默认向 DeepSeek 发送检索词或目标 URL，由远程服务取页。搜索配置关闭额外附送原始提示，CoNest profile 禁用可访问宿主网络的本机 HTTP 抓取器。继承的 shell、文件、子 Agent、其他 Source 的私有资源及全局设置仍受宿主限制。`prepare` 等宿主配置由本机操作者负责。
 
 - 成员之间的共享记忆或共享工单授权
 - 群聊已按成员名单隔离
@@ -61,6 +61,6 @@ M0 已在用户扫码后完成开发机上的微信私聊与真实 DSH 工具调
 
 新增微信 Source 只接受显式固定账号和 owner 的文本私聊，陌生人和群在产生工单前拒绝。绑定身份及凭证文件路径不能通过模型工具修改；已绑定 owner 不得复用原状态换人。凭证文件必须在宿主以私有权限保存，`context_token` 留在私有 KV，不进入 Trigger 和模型提示词。主 Runtime 状态和 DSH Session 仍含私聊内容。
 
-[微信部署示例](examples/weixin.profile.cordis.patch.yml) 用空的 worker/router 工具插件清单，仅保留 SuperAgent 工单工具，便于验证文本任务。它不代表 OS 沙箱，也未改变上游默认预设的 `danger-full-access`。其他插件或后续 shell 工具仍需单独限制。GitHub 明确禁用时不加载其账号，CLI shim 拒绝回退到操作者账号。
+[微信部署示例](examples/weixin.profile.cordis.patch.yml) 为成员工单使用专用会话，旧单 owner 模式使用空的 worker/router 工具插件清单。底层权限预设仍为 `danger-full-access`。GitHub 明确禁用时不加载其账号，CLI shim 拒绝回退到操作者账号。
 
 发送超时或断线可能已经送达手机；本地分段状态阻止自动重发不确定请求，需人工核实。凭证文件的轮询租约只覆盖同一主机、同一路径，部署迁移前须停掉其他轮询进程。成员模式每个成员有私有路由；旧单 owner 数据不能原地切入成员模式继承共享历史，需新状态目录。停用成员会阻止后续输入、工具调用、排队执行与分段投递；停用前已在外部送达的内容不能撤回。
