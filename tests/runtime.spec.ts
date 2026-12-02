@@ -42,17 +42,17 @@ let directory: string
 let controller: { create: ReturnType<typeof vi.fn>; selectModel: ReturnType<typeof vi.fn>; resolveAgent: ReturnType<typeof vi.fn>; rename: ReturnType<typeof vi.fn>; prompt: ReturnType<typeof vi.fn> }
 type RegisteredTool = { name: string; output: { render: (args: unknown, result: unknown) => unknown }; execute: (args: unknown, execution: { signal: AbortSignal }) => Promise<unknown> }
 let tools: Map<string, Map<string, RegisteredTool>>
-type Section = { name: string; text: (context: { signal?: AbortSignal }) => string; interpolate?: boolean }
+type Section = { name: string; order: number; text: (context: { signal?: AbortSignal }) => string; interpolate?: boolean }
 let sections: Map<string, Section>
 type Guard = (execution?: { name: string; arguments: unknown }) => string | undefined
 let guards: Map<string, Guard>
 let restricts: Map<string, unknown[]>
-type HttpHandler = (req: unknown, res: unknown) => Promise<void>
+type HttpHandler = (req: unknown, res: unknown, peer?: { principal: { kind: string } }) => Promise<void>
 let http: HttpHandler
 async function api(method: string, path: string): Promise<{ status: number; body: unknown }> {
   let status = 0, text = ''
   const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' } }
-  await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
+  await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } }, { principal: { kind: 'owner' } })
   return { status, body: JSON.parse(text) }
 }
 let agents: Map<string, { id: string; status: string; inbox: { nextTurn: UserMessage[]; nextStep: UserMessage[] }; cancel: ReturnType<typeof vi.fn>; inject: ReturnType<typeof vi.fn> }>
@@ -1059,7 +1059,7 @@ it('passes team text with template braces to every Session literally, without re
   const { sessionId } = await acceptedTicket()
   for (const id of [runtime.masterId, sessionId]) {
     const section = sections.get(id)!
-    const text = renderPrompt({ sections: [{ name: section.name, text: section.text({}), interpolate: section.interpolate }], contexts: [], tools: [], variables: {} })
+    const text = renderPrompt({ sections: [{ ...section, text: section.text({}) }], contexts: [], tools: [], variables: {}, systemUpdates: () => [] })
     expect(text).toContain(delivery)
   }
 })
@@ -1303,7 +1303,7 @@ it('refuses a settings save with an unknown model or a Source kind that is not i
     let status = 0, text = ''
     const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))]
     const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' }, async *[Symbol.asyncIterator]() { yield* chunks } }
-    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
+    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } }, { principal: { kind: 'owner' } })
     return { status, body: JSON.parse(text) as Record<string, unknown> }
   }
   vi.mocked(services.llm as { resolveCallConfig: ReturnType<typeof vi.fn> }).resolveCallConfig.mockRejectedValueOnce(new Error('unknown provider nowhere'))
@@ -1385,7 +1385,7 @@ it('applies a changed prompt size limit to the next save and request without a r
     let status = 0, text = ''
     const chunks = [Buffer.from(JSON.stringify({ config, baseRevision: next.prompts.current().revision }))]
     const req = { method: 'PUT', url: '/orchestrator/api/prompts', headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' }, async *[Symbol.asyncIterator]() { yield* chunks } }
-    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
+    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } }, { principal: { kind: 'owner' } })
     return { status, body: JSON.parse(text) as Record<string, unknown> }
   }
   const config = next.prompts.current().config
@@ -1432,6 +1432,9 @@ it('tells the conversation that the PR merged when work a restart recovered ends
   expect(runtime.store.tickets.get(ticket.id)).not.toHaveProperty('ended')
   const id = key('pr-terminal', '42', 'feishu', JSON.stringify({ chatId: CHAT, messageId: 'om_1' }), 'merged')
   expect(runtime.store.replyStatus(id)).toBeUndefined()
+  // Its ready report may arrive in the same millisecond as the recovery input.
+  const recoveredAt = runningAssignment(runtime.store.tickets.get(ticket.id)!)!.deliveredAt!
+  vi.spyOn(Date.prototype, 'toISOString').mockReturnValue(recoveredAt)
   // Its ready report ends the ticket with the PR, and the conversation hears of the merge once.
   await runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Recovered and verified' })
   expect(runtime.store.tickets.get(ticket.id)!.ended).toMatchObject({ outcome: 'merged' })

@@ -4,6 +4,7 @@ import { homedir, platform, release, totalmem, cpus } from 'node:os'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import lockfile from 'proper-lockfile'
+import dshAgent from '@deepseek-ai/dsh-agent/package.json' with { type: 'json' }
 import { DshProbe, type ModelConfig } from './dsh.ts'
 import { WeixinClient } from './weixin.ts'
 import { M0State } from './state.ts'
@@ -71,7 +72,7 @@ async function main(): Promise<void> {
     }
     model = await DshProbe.start(loadModel(), root)
     if (command === 'model') {
-      const evidence = { at: new Date().toISOString(), dsh: '0.2.2-rc.5', ...(await model.run('Run the probe and reply exactly OK.', shutdown.signal)) }
+      const evidence = { at: new Date().toISOString(), dsh: dshAgent.version, ...(await model.run('Run the probe and reply exactly OK.', shutdown.signal)) }
       if (evidence.text.trim() !== 'OK' || evidence.toolCalls !== 1 || evidence.modelCalls < 2) throw new Error('Unexpected DSH smoke result')
       writeFileSync(join(root, 'model-evidence.json'), JSON.stringify(evidence, null, 2) + '\n', { mode: 0o600 })
       console.log(JSON.stringify(evidence, null, 2))

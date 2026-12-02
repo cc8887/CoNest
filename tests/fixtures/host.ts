@@ -41,7 +41,7 @@ type FakeAgent = {
 }
 /** A text message, as DSH's job tools and subagents send their notices. */
 const notice = (id: string, text: string) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'tool-jobs', form: 'notice' } }) as unknown as UserMessage
-type HttpHandler = (req: unknown, res: unknown) => Promise<void>
+type HttpHandler = (req: unknown, res: unknown, peer?: { principal: { kind: string } }) => Promise<void>
 type Delivery = { sessionId: string; mode: 'queue' | 'steer'; id: string; text: string }
 
 /**
@@ -280,7 +280,6 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
     jobs: jobs.service, subagents: subagents.service }
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
-  if (options.portal) ctx.reflect.provide('connection', { requestRejection: (req: { headers: Record<string, string> }) => req.headers.authorization === 'Bearer test-operator' ? undefined : 401 })
   for (const cli of [AGENT, BOT]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
   if (!reopening || seed) {
     const seeded = new Store(database)
@@ -333,7 +332,7 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
     let status = 0, text = ''
     const chunks = json === undefined ? [] : [Buffer.from(JSON.stringify(json))]
     const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' }, async *[Symbol.asyncIterator]() { yield* chunks } }
-    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
+    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } }, { principal: { kind: 'owner' } })
     return { status, body: JSON.parse(text) as Record<string, unknown> }
   }
   async function registration(method: string, path: string, json?: unknown, headers: Record<string, string> = {}) {
@@ -341,7 +340,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
     const chunks = json === undefined ? [] : [Buffer.from(JSON.stringify(json))]
     const req = { method, url: `/orchestrator/registration/${path}`, headers: { host: '127.0.0.1:3082', origin: 'http://127.0.0.1:3082',
       'x-orchestrator-request': '1', authorization: 'Bearer test-operator', ...headers }, async *[Symbol.asyncIterator]() { yield* chunks } }
-    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
+    await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } },
+      req.headers.authorization === 'Bearer test-operator' ? { principal: { kind: 'owner' } } : undefined)
     return { status, body: JSON.parse(text) as Record<string, any> }
   }
   async function stop() {

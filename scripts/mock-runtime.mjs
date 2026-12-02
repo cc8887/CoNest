@@ -47,6 +47,7 @@ if (!webEnrollment) writeFileSync(directoryFile, JSON.stringify({ members: users
     writeFileSync(credentialsFile, JSON.stringify(account), { mode: 0o600 })
     return { credentialsFile, memberId: `member-${index}`, accountId: account.id, ownerId: account.ownerId }
   }) }))
+const defaultModel = 'offline-default'
 const requests = [], calls = [], routed = new Set(), replied = new Set()
 const routerTools = [
   'orchestrator_read', 'orchestrator_route', 'orchestrator_schedule_create', 'orchestrator_schedule_list',
@@ -217,7 +218,8 @@ async function registration(path = '', method = 'GET', body, operator = true) {
   const response = await fetch(`${origin}/orchestrator/registration/api/members${path}`, { method,
     headers: { 'x-orchestrator-request': '1', origin, cookie: operator ? operatorCookie : tenantCookies[0] || '', ...body ? { 'content-type': 'application/json' } : {} },
     ...body ? { body: JSON.stringify(body) } : {} })
-  return { status: response.status, body: await response.json() }
+  const json = response.headers.get('content-type')?.includes('application/json')
+  return { status: response.status, body: json ? await response.json() : await response.text() }
 }
 async function tenant(member, action, method = 'GET', body, cookie = tenantCookies[member]) {
   const response = await fetch(`${tenantOrigin}/t/${memberIds[member]}/api/${action}`, { method,
@@ -237,14 +239,18 @@ async function start(withResearch = true) {
   return until(async () => {
     if (!token) return false
     if (!operatorCookie) {
+      const anonymous = await fetch(`${origin}/`, { redirect: 'manual' })
+      assert.equal(anonymous.status, 401, 'The CoNest backend accepted anonymous access')
       const response = await fetch(`${origin}/?token=${token}`, { redirect: 'manual' })
-      operatorCookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-      if (!operatorCookie) return false
-      const landing = await fetch(`${origin}/`, { headers: { cookie: operatorCookie }, redirect: 'manual' })
+      const cookie = response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+      if (!cookie) return false
+      const landing = await fetch(`${origin}/`, { headers: { cookie }, redirect: 'manual' })
       assert.equal(landing.status, 200, 'The default launch did not open the CoNest backend')
       assert((await landing.text()).includes('<title>CoNest ·'), 'The default launch served a different interface')
-      const consolePage = await fetch(`${origin}/index.html`, { headers: { cookie: operatorCookie } })
+      const consolePage = await fetch(`${origin}/index.html`, { headers: { cookie } })
       assert.equal(consolePage.status, 200, 'The authenticated advanced DSH console is unavailable')
+      assert(!(await consolePage.text()).includes('<title>CoNest ·'), 'The advanced console returned the CoNest landing page')
+      operatorCookie = cookie
     }
     return (await api('state')).health.runtime.state === 'ready'
   }, 'Runtime ready')
@@ -265,11 +271,18 @@ try {
   const portalPort = portalReservation.address().port
   await new Promise(resolve => portalReservation.close(resolve))
   const template = readFileSync(join(repo, 'examples/weixin.profile.cordis.patch.yml'), 'utf8')
+    .replace(/^    model: hy4$/m, `    model: ${defaultModel}`)
+    .replace(/^( +)- id: hy4-flash$/m, (_, indent) =>
+      `${indent}- id: ${defaultModel}
+${indent}  input: [text]
+${indent}  maxTokens: 16384
+${indent}- id: hy4-flash`)
     .replace('port: 3088', `port: ${webPort}`)
     .replace('https://copilot.tencent.com/v2/', `http://127.0.0.1:${port}/v2/`)
     .replace('apiKeyEnv: CONEST_TEST_API_KEY', 'apiKeyEnv: CONEST_OFFLINE_MODEL_KEY')
     .replace('<absolute private Runtime state directory>', `${JSON.stringify(join(root, 'runtime'))}\n    portalPort: ${portalPort}`)
     .replace('- id: dsh-superagent-weixin\n  disabled: false', '- id: dsh-superagent-weixin\n  disabled: true')
+  assert(template.includes(`model: ${defaultModel}\n`) && template.includes(`- id: ${defaultModel}\n`), 'Mock DSH default must differ from both role models')
   const researchEndpoint = `http://127.0.0.1:${port}/mock-research`
   writeFileSync(join(profile, 'cordis.patch.yml'), template + `
 - id: web-deepseek-api
@@ -318,13 +331,7 @@ try {
   const original = await until(async () => { const page = await api('tickets?state=open&limit=1000'); return page.items.length === 100 && page }, '100 Tickets accepted')
   assert.deepEqual((await api('state')).load, { running: 1, queued: 99, maxWorkers: 1 })
   console.log('100 real Tickets admitted: 1 worker running, 99 queued')
-  await until(() => holds.size === 1, 'worker without research credentials')
-  await stop(); await start()
-  const pending = await api('tickets?state=open&limit=1000')
-  assert.deepEqual(new Set(pending.items.map(item => item.id)), new Set(original.items.map(item => item.id)))
-  await until(async () => (await api('state')).load.running === 1, 'first worker after restart')
-  assert.deepEqual((await api('state')).load, { running: 1, queued: 99, maxWorkers: 1 })
-  await until(() => holds.size === 1, 'worker model stream held open after restart')
+  await until(() => holds.size === 1, 'worker model stream held open before restart')
   const chattingMember = heldMember
   if (webEnrollment) {
     const own = (await tenant(chattingMember, 'state')).body.tasks
@@ -334,8 +341,8 @@ try {
     assert(other.every(task => task.stage === 'queued' && task.turnElapsedMs === undefined))
   }
   const chatPrompts = [['你能麦菜么', '买菜么'], ['西瓜和蜜瓜，夏天你更喜欢哪个？'], ['你刚才推荐的是哪一个？']]
-  for (const [index, texts] of chatPrompts.entries()) {
-    const turn = index + 1
+  async function chat(turn) {
+    const texts = chatPrompts[turn - 1]
     publish(`chat-${turn}`, member => member === chattingMember ? texts.map((text, part) =>
       message(member, `chat-${turn}-${part}`, `MOCK_PRIVATE_${member} MOCK_CHAT_${turn}：${text}`)) : [])
     const reply = await until(() => sent().find(item => item.text === `MOCK_CHAT_REPLY_${turn}`), `foreground chat turn ${turn}`)
@@ -343,6 +350,28 @@ try {
     assert.equal(holds.size, 1, 'The worker finished before the chat reply')
     assert.deepEqual((await api('state')).load, { running: 1, queued: 99, maxWorkers: 1 })
   }
+  await chat(1)
+  await stop()
+  const beforeRestart = requests.length
+  const activeTickets = original.items.filter(item => item.stage === 'working' && !item.action)
+  assert.equal(activeTickets.length, 1)
+  const active = activeTickets[0]
+  assert(active.sessionId, 'Expected a worker session before restart')
+  const sessionsDirectory = join(root, 'dsh/sessions')
+  const journals = readdirSync(sessionsDirectory, { recursive: true })
+    .filter(file => file.replaceAll('\\', '/').endsWith(`/${active.sessionId}/session.v4.jsonl.zstd`))
+  assert.equal(journals.length, 1)
+  const workerJournal = join(sessionsDirectory, journals[0])
+  const interruptedJournal = readFileSync(workerJournal)
+  assert(interruptedJournal.length > 0)
+  await start()
+  await until(async () => (await api('state')).load.running === 1, 'first worker after restart')
+  assert.deepEqual((await api('state')).load, { running: 1, queued: 99, maxWorkers: 1 })
+  await until(() => holds.size === 1, 'worker model stream held open after restart')
+  const pending = await api('tickets?state=open&limit=1000')
+  assert.deepEqual(new Set(pending.items.map(item => item.id)), new Set(original.items.map(item => item.id)))
+  await chat(2)
+  await chat(3)
   console.log('Three same-account chat replies delivered on hy4-flash while the hy4 worker stayed busy')
   holdWorkers = false; for (const release of holds) release(); holds.clear()
   await until(() => sent().filter(item => item.text.startsWith('MOCK_QUESTION_')).length === 10
@@ -354,6 +383,7 @@ try {
   const tickets = await api('tickets?state=ended&limit=1000')
   assert.equal(tickets.items.length, 100)
   assert(tickets.items.every(item => item.ended.outcome === 'completed'))
+  assert.equal(tickets.items.find(item => item.id === active.id)?.sessionId, active.sessionId, 'The interrupted Ticket switched sessions')
   assert.equal(questionTickets.size, 10)
   for (let member = 0; member < 10; member++) {
     const detail = await api(`tickets/${questionTickets.get(member)}`)
@@ -457,13 +487,25 @@ try {
   db.close(); assert.equal(new Set(routers).size, 10)
   const sessionFiles = readdirSync(join(root, 'dsh/sessions'), { recursive: true }).map(file => file.replaceAll('\\', '/'))
   for (const router of routers) assert.equal(sessionFiles.filter(file => file.endsWith(`/${router}/session.v4.jsonl.zstd`)).length, 1, 'Private DSH Session was not persisted uniquely')
+  const completedJournal = readFileSync(workerJournal)
+  assert(completedJournal.length > interruptedJournal.length && completedJournal.subarray(0, interruptedJournal.length).equals(interruptedJournal),
+    'The worker did not append its resumed turn to the original DSH session history')
   assert.equal(modelError, undefined)
   assert.deepEqual(researchOperations, ['search', 'fetch'], 'Expected one search followed by one fetch for the cited report')
+  function countModels(rows) {
+    const counts = Object.fromEntries(['hy4-flash', 'hy4', defaultModel].map(model => [model, 0]))
+    for (const request of rows) counts[request.model]++
+    assert(counts['hy4-flash'] > 0 && counts.hy4 > 0)
+    assert.equal(counts[defaultModel], 0)
+    return counts
+  }
+  const modelRoutes = { defaultModel, beforeRestart: countModels(requests.slice(0, beforeRestart)), afterRestart: countModels(requests.slice(beforeRestart)) }
   const evidence = { transport: 'mock iLink', inference: 'local scripted OpenAI SSE (not Tencent hy4)',
     runtime: `native DSH ${dshVersion} + real main Runtime/Engine/SQLite/Session/Loop/pi-ai/outbox`,
     landing: 'signed launch token opens CoNest backend; advanced DSH console remains authenticated',
     registration: webEnrollment ? '10 web-created tenants; QR confirmation saved bindings and allowlists automatically' : 'preconfigured member file',
     admittedUsers: users.length, privateRouters: new Set(routers).size, tickets: tickets.items.length,
+    modelRoutes, sessionContinuation: 'Private turn 2 retained turn 1 across restart; the same working Ticket resumed',
     queuedRestart: { running: 1, queued: 99, maxWorkers: 1 }, foreignRead: 'rejected by real DSH tool execution',
     privateModelContexts: 'one member per request; checked on every model call', attentionFollowupResult: '10 passed',
     scopedTools: { router: routerTools, worker: researchWorkerTools, workerWithoutSearchCredential: workerTools, checkedBeforeAndAfterRestart: true },

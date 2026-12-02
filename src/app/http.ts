@@ -27,7 +27,7 @@ import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
-import { PORTAL_ADMIN_PATH, registrationHttp, registrationPage } from './portal-http.ts'
+import { PORTAL_ADMIN_PATH, registrationHttp } from './portal-http.ts'
 import type { Portal } from './portal.ts'
 import type { PerformanceView, PerformanceWindow } from './performance-types.ts'
 
@@ -234,36 +234,37 @@ function match(table: Routes, method: string, segments: string[]) {
   }
   return undefined
 }
+// DSH authenticates each required route before dispatch. Other admitted principals may only use their own surfaces.
+function requireOperator(peer: { principal: { kind: string } } | undefined, res: ServerResponse): boolean {
+  if (peer?.principal.kind === 'owner') return true
+  json(res, peer ? 403 : 401, { error: 'Operator authentication required' })
+  return false
+}
 export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
   if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
   const table = routes(runtime)
   const disposers = [
-    ...runtime.registration ? [ctx.webServer.register({ kind: 'exact', path: '/', handler: (req, res) => {
-      const host = req.headers.host ?? ''
-      if (!loopbackHost(host, ctx.webServer.port)
-        || req.headers.origin && req.headers.origin !== `${ctx.webServer.protocol ?? 'http:'}//${host}`) {
-        json(res, 403, { error: 'Loopback management host required' }); return
-      }
-      if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return }
-      const connection = ctx.get('connection') as { authorizeIndex(request: IncomingMessage, response: ServerResponse): boolean } | undefined
-      if (!connection?.authorizeIndex) { json(res, 503, { error: '后台管理登录尚未就绪' }); return }
-      // Preserve DSH's launch-token exchange and signed browser cookie before selecting the product landing page.
-      if (!connection.authorizeIndex(req, res)) return
-      registrationPage(res, req.method === 'HEAD')
-    } })] : [],
-    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
+    // The Web app owns the exact root route. Keep token exchange and QR login on their original URLs, and
+    // pass an ordinary root visit through the same protected route as the registration page.
+    ...runtime.registration ? [ctx.on('webserver/request', async (req, _res, next) => {
+      const original = req.url
+      if (!original || (original !== '/' && !original.startsWith('/?'))) return next()
+      const url = new URL(original, 'http://localhost')
+      if (url.searchParams.has('token') || url.searchParams.has('login')) return next()
+      req.url = PORTAL_ADMIN_PATH + '/' + url.search
+      try { await next() } finally { req.url = original }
+    })] : [],
+    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', auth: 'required', handler: async (req, res, peer) => {
+      if (!requireOperator(peer, res)) return
       const url = new URL(req.url ?? '/', 'http://localhost')
-      const connection = ctx.get('connection') as { requestRejection(request: { headers: IncomingMessage['headers'] }): number | undefined } | undefined
       if (url.pathname === PORTAL_ADMIN_PATH || url.pathname.startsWith(PORTAL_ADMIN_PATH + '/')) {
         if (!loopbackHost(req.headers.host, ctx.webServer.port)) { json(res, 403, { error: 'Loopback management host required' }); return }
         if (!runtime.registration) { json(res, 503, { error: '成员注册尚未就绪' }); return }
         await registrationHttp(req, res, runtime.registration.portal, runtime.registration.origin(),
-          () => connection ? connection.requestRejection(req) : 503, req.headers.host ?? '', runtime.registration.performance)
+          `${ctx.webServer.protocol ?? 'http:'}//${req.headers.host}`, runtime.registration.performance)
         return
       }
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
-      const rejected = connection?.requestRejection(req)
-      if (rejected) { json(res, rejected, { error: 'Operator authentication required' }); return }
       if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       try {
         await runtime.ready

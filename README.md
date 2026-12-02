@@ -120,7 +120,7 @@ See the [Docker Deployment Guide](docs/conest/docker.md) for HTTPS reverse-proxy
 
 ### Option 2: From Source
 
-**Prerequisites**: Node.js `^22.19.0 || >=24.0.0` and pnpm `11.7.0`.
+**Prerequisites**: Node.js `^24.22.3 || >=26.13.1` and pnpm `11.7.0`.
 
 1. Install dependencies, verify, and build `lib/`:
 

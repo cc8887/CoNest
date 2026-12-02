@@ -720,13 +720,18 @@ describe('interrupted assignments', () => {
     expect(h.repo.tickets.get(waiting)!.assignments).toHaveLength(1)
     expect(h.executor.deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: waiting }), expect.objectContaining({ state: 'running' }))
   })
-  it('starts again a worker that reported but then got a person\'s message, which it was working on', () => {
+  it.each(['current', 'legacy'])('resumes work delivered in the same millisecond after a report (%s record)', format => {
     const h = harness()
     const other = accepted(h, '2', 't2').ticketId!
     h.engine.report(other, { state: 'waiting', summary: 'done for now' })
-    h.tick(1); h.engine.receive(trigger('3', { actor: guest, threads: [{ source: 'chat', id: 't2' }] })); h.settle()
-    const running = runningAssignment(h.repo.tickets.get(other)!)!
-    expect(running.deliveredAt! > running.report!.at).toBe(true)
+    h.engine.receive(trigger('3', { actor: guest, threads: [{ source: 'chat', id: 't2' }] })); h.settle()
+    const ticket = h.repo.tickets.get(other)!
+    const running = runningAssignment(ticket)!
+    expect(running.deliveredAt).toBe(running.report!.at)
+    if (format === 'legacy') {
+      delete running.inputSinceReport
+      h.repo.tickets.save(ticket)
+    }
     h.engine.assignmentInterrupted(other, running.id)
     expect(h.repo.tickets.get(other)!.assignments.map(item => item.state)).toEqual(['ended', 'pending'])
   })

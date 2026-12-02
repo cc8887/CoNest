@@ -4,7 +4,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mkdir, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
+import { hasInputSinceReport, key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, PolicyEffect, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
 import type { Machine } from '../deployment.ts'
@@ -361,8 +361,7 @@ export class DshExecutor implements Executor {
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
     this.transient.delete(assignment.id); this.transient.delete(`launch:${assignment.id}`)
     const report = assignment.report
-    const busy = !!assignment.deliveredAt && !!report && assignment.deliveredAt >= report.at
-    const ownTurn = (report?.state === 'ready' || report?.state === 'dropped') && !busy
+    const ownTurn = (report?.state === 'ready' || report?.state === 'dropped') && !hasInputSinceReport(assignment)
     const sessionId = workerSessionId(ticket.id)
     this.host.store.afterCommit(() => {
       this.settling.get(ticket.id)?.abort()
@@ -617,8 +616,7 @@ export class DshExecutor implements Executor {
     // an Input delivered after its result or question is new work.
     const handedOff = (stored: Ticket) => {
       const assignment = runningAssignment(stored), report = assignment?.report
-      const since = !!assignment?.deliveredAt && !!report && assignment.deliveredAt >= report.at
-      return ((report?.state === 'ready' || !!stored.attention) && !since) || waitsForPerson(stored)
+      return ((report?.state === 'ready' || !!stored.attention) && !hasInputSinceReport(assignment)) || waitsForPerson(stored)
     }
     const before = live()
     if (!before || this.host.closing()) return

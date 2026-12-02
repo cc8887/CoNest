@@ -120,7 +120,7 @@ flowchart LR
 
 ### 方式二：源码运行
 
-**环境要求**：Node.js `^22.19.0 || >=24.0.0`（见 [`package.json`](package.json)）与 pnpm `11.7.0`。
+**环境要求**：Node.js `^24.22.3 || >=26.13.1`（见 [`package.json`](package.json)）与 pnpm `11.7.0`。
 
 1. 安装依赖、执行检查并构建 `lib/`：
 

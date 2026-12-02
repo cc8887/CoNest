@@ -4,7 +4,7 @@ import Llm, { MessageId } from '@deepseek-ai/dsh-llm'
 import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
 import Agents from '@deepseek-ai/dsh-agent'
 import Tools from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import Prompt from '@deepseek-ai/dsh-system-prompt'
 import Loop from '@deepseek-ai/dsh-agent-loop'
 import Projections from '@deepseek-ai/dsh-session-projection'
@@ -33,11 +33,10 @@ export class DshProbe {
     const runtime = new DshProbe(config, root)
     const ctx = runtime.ctx
     try {
+      await Promise.all([ctx.plugin(Llm), ctx.plugin(Sessions), ctx.plugin(Projections)])
       await Promise.all([
-        ctx.plugin(Llm), ctx.plugin(Sessions), ctx.plugin(Agents), ctx.plugin(Projections),
-        ctx.plugin(Prompt, { includeHarnessIdentity: false, includeRuntimeContext: false }), ctx.plugin(Tools), ctx.plugin(NativeToolExecutor),
+        ctx.plugin(Agents), ctx.plugin(Prompt, { includeHarnessIdentity: false, includeRuntimeContext: false }),
         ctx.plugin(Persistence, { root: join(root, 'sessions'), compression: 'none' }),
-        ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 }),
         ctx.plugin(Pi, { providers: { 'conest-m0': {
           api: 'openai-completions', baseURL: config.baseURL, apiKeyEnv: config.apiKeyEnv,
           models: [{ id: config.model, input: ['text'], maxTokens: 2048 }],
@@ -45,6 +44,9 @@ export class DshProbe {
           retryPolicy: { mode: 'normal', maxRetries: 0 }, timeoutMs: 45_000, streamIdleTimeoutMs: 30_000,
         } } }),
       ])
+      await ctx.plugin(Tools)
+      await ctx.plugin(NativeToolRegistry)
+      await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 })
       return runtime
     } catch (error) { await ctx.fiber.dispose(); throw error }
   }

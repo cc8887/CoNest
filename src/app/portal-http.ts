@@ -48,16 +48,18 @@ function cookieHeader(id: string, token: string, maxAge: number, secure: boolean
   return `${cookieName(id)}=${token}; Path=/t/${id}/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
 }
 
-/** Platform route: requires the DSH operator session, not a tenant cookie or a guessed custom header. */
+/** Handle enrollment on a management route already admitted for the DSH owner. */
 export async function registrationHttp(req: IncomingMessage, res: ServerResponse, portal: Portal, origin: string | undefined,
-  authorized: () => number | undefined, expectedHost: string, performance: (window: PerformanceWindow) => PerformanceView): Promise<void> {
+  expectedOrigin: string, performance: (window: PerformanceWindow) => PerformanceView): Promise<void> {
   try {
-    const rejected = authorized()
-    if (rejected) throw new PortalError(rejected, rejected === 503 ? '请在 DSH 网页管理端使用成员注册功能' : '请先登录 DSH 管理端')
     const url = new URL(req.url ?? '/', 'http://localhost'), path = url.pathname.slice(PORTAL_ADMIN_PATH.length)
-    if (req.headers.host !== expectedHost || req.headers.origin && req.headers.origin !== `http://${expectedHost}`)
+    if (req.headers.origin && req.headers.origin !== expectedOrigin)
       throw new PortalError(403, '不允许跨站管理操作')
-    if (req.method === 'GET' && (path === '' || path === '/')) { registrationPage(res); return }
+    if (path === '' || path === '/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return }
+      registrationPage(res, req.method === 'HEAD')
+      return
+    }
     if (req.method === 'GET' && (path === '/performance' || path === '/performance/')) { registrationPage(res, false, 'performance'); return }
     if (req.method === 'GET' && path === '/assets/portal.js') { respond(res, 200, script(), 'application/javascript; charset=utf-8'); return }
     if (req.headers['x-orchestrator-request'] !== '1') throw new PortalError(403, '请从管理页面发起操作')

@@ -7,33 +7,47 @@ import type { HttpHost } from '../src/app/http.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { SetupError } from '../src/setup.ts'
 
-type Handler = (req: unknown, res: unknown) => Promise<void>
+type Handler = (req: unknown, res: unknown, peer?: { principal: { kind: string } }) => Promise<void>
 type Headers = Record<string, string | undefined>
 
-it('authenticates the launch URL before opening the CoNest backend and rejects untrusted entry requests', async () => {
-  let landing: Handler | undefined
-  const connection = { authorizeIndex: (req: { url: string; headers: Headers }, res: { writeHead(code: number, headers?: Headers): void; end(): void }) => {
-    if (req.url === '/?token=fixture-launch') { res.writeHead(303, { location: './', 'set-cookie': 'operator=fixture; HttpOnly' }); res.end(); return false }
-    if (req.headers.cookie === 'operator=fixture') return true
-    res.writeHead(401); res.end(); return false
-  } }
-  const ctx = { get: () => connection, webServer: { host: '127.0.0.1', port: 3082, protocol: 'http:',
-    register: (route: { kind: string; path: string; handler: Handler }) => { if (route.kind === 'exact' && route.path === '/') landing = route.handler; return () => {} } } }
-  registerHttp(ctx as never, { registration: {} } as HttpHost)
-  expect(landing).toBeTypeOf('function')
-  async function call(url = '/', headers: Headers = {}, method = 'GET') {
-    let status = 0, response: Headers = {}, body = ''
-    await landing!({ method, url, headers: { host: '127.0.0.1:3082', ...headers } },
-      { writeHead: (value: number, fields: Headers = {}) => { status = value; response = fields }, end: (text = '') => { body = text } })
-    return { status, headers: response, body }
+it('requires an admitted DSH owner for the CoNest landing page and management API', async () => {
+  const routes = new Map<string, Handler>()
+  let middleware!: (req: { url: string }, res: unknown, next: () => Promise<void>) => Promise<void>
+  const ctx = { on(event: string, handler: typeof middleware) {
+    expect(event).toBe('webserver/request')
+    middleware = handler
+    return () => {}
+  }, webServer: { host: '127.0.0.1', port: 3082, protocol: 'http:',
+    register(route: { path: string; auth: string; handler: Handler }) {
+      expect(route.auth).toBe('required')
+      expect(route.path).not.toBe('/')
+      routes.set(route.path, route.handler)
+      return () => {}
+    } } }
+  registerHttp(ctx as never, { registration: { origin: () => undefined } } as HttpHost)
+  async function call(path: string, principal?: string, headers: Headers = {}, method = 'GET') {
+    let status = 0, body = ''
+    const req = { method, url: path, headers: { host: '127.0.0.1:3082', ...headers } }
+    const res = { writeHead(code: number) { status = code }, end(text = '') { body = text } }
+    await middleware(req, res, async () => {
+      if (req.url.startsWith('/orchestrator/')) {
+        await routes.get('/orchestrator')!(req, res, principal ? { principal: { kind: principal } } : undefined)
+      } else { body = req.url }
+    })
+    expect(req.url).toBe(path)
+    return { status, body }
   }
-  expect(await call('/?token=fixture-launch')).toMatchObject({ status: 303, headers: { location: './', 'set-cookie': 'operator=fixture; HttpOnly' } })
-  expect(await call()).toMatchObject({ status: 401 })
-  expect(await call('/', { cookie: 'operator=fixture' })).toMatchObject({ status: 200, body: expect.stringContaining('<title>CoNest ·') })
-  expect(await call('/', { cookie: 'operator=fixture' }, 'HEAD')).toMatchObject({ status: 200, body: '' })
-  expect(await call('/', { cookie: 'operator=fixture' }, 'POST')).toMatchObject({ status: 405 })
-  expect(await call('/', { host: 'evil.example:3082', cookie: 'operator=fixture' })).toMatchObject({ status: 403 })
-  expect(await call('/', { origin: 'https://evil.example', cookie: 'operator=fixture' })).toMatchObject({ status: 403 })
+  for (const path of ['/?token=launch', '/?login=qr', '/index.html']) expect((await call(path)).body).toBe(path)
+  expect((await call('/?login=qr', undefined, {}, 'POST')).body).toBe('/?login=qr')
+  for (const path of ['/', '/orchestrator/api/state', '/orchestrator/registration/api/members']) {
+    expect(await call(path)).toMatchObject({ status: 401 })
+    expect(await call(path, 'guest')).toMatchObject({ status: 403 })
+  }
+  expect(await call('/', 'owner')).toMatchObject({ status: 200, body: expect.stringContaining('<title>CoNest ·') })
+  expect(await call('/', 'owner', {}, 'HEAD')).toMatchObject({ status: 200, body: '' })
+  expect(await call('/', 'owner', {}, 'POST')).toMatchObject({ status: 405 })
+  expect(await call('/', 'owner', { host: 'evil.example:3082' })).toMatchObject({ status: 403 })
+  expect(await call('/', 'owner', { origin: 'https://evil.example' })).toMatchObject({ status: 403 })
 })
 /** Mount management HTTP routes on a fake web server and return a request helper that includes default panel headers. */
 function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.0.1') {
@@ -46,7 +60,7 @@ function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.
     const sent = Object.fromEntries(Object.entries({ host: '127.0.0.1:3082', 'x-orchestrator-request': '1', ...headers }).filter(([,
       value]) => value !== undefined))
     const req = { method, url: `/orchestrator/api/${path}`, headers: sent, async *[Symbol.asyncIterator]() { yield* chunks } }
-    await handler(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
+    await handler(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } }, { principal: { kind: 'owner' } })
     return { status, body: JSON.parse(text) as Record<string, unknown> }
   }
 }

@@ -224,8 +224,10 @@ export interface Assignment {
   endedAt?: string
   endedReason?: string
   report?: { state: ReportState; summary: string; at: string }
-  /** When Inputs last reached the worker; one at or after `report.at` means the worker has been busy with Inputs since that report. */
+  /** When Inputs last reached the worker. */
   deliveredAt?: string
+  /** Actual delivery order, including events with identical timestamps. Absent on historical assignments. */
+  inputSinceReport?: boolean
   /**
    * When a turn of its worker last ended with nothing left to run for it and nothing waiting for it: what its Session took
    * into a step before, the worker read.
@@ -322,6 +324,10 @@ export const liveTicket = (ticket: Pick<Ticket, 'ended'>): boolean => !ticket.en
 /** How a ticket ended. */
 export const ticketOutcome = (ticket: Pick<Ticket, 'ended'>): TicketOutcome | undefined => ticket.ended?.outcome
 export const runningAssignment = (ticket: Ticket): Assignment | undefined => ticket.assignments.find(assignment => assignment.state === 'running')
+export function hasInputSinceReport(assignment?: Assignment): boolean {
+  if (!assignment?.report) return false
+  return assignment.inputSinceReport ?? (!!assignment.deliveredAt && assignment.deliveredAt >= assignment.report.at)
+}
 /**
  * Whether a Trigger reached a ticket: it started the ticket, came to it as an Input, or is on a Thread the ticket subscribes
  * to; with `context` false, not a Thread the ticket follows only for context, where its worker may read but not write.
