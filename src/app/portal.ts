@@ -23,6 +23,7 @@ interface PortalHost { store: Store; members: Members; settings: Pick<Settings, 
   engine: Pick<EngineForPeople, 'stopTicket' | 'retryTicket'> & { attach(ticket: string, trigger: string): unknown };
   schedules?: Pick<Schedules, 'list' | 'cancel'>;
   workerTurnStartedAt(ticketId: string): number | undefined;
+  onMemberStatusChanged?(): void;
   receive(trigger: Trigger): ReceiveResult; requestPass(): void }
 const nonce = () => randomBytes(32).toString('base64url')
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -105,7 +106,10 @@ export class Portal {
         if (record && !terminal(record.phase)) this.host.store.set(KV.portal.binding(id), { ...record, phase: 'cancelled', ticket: undefined, qr: undefined })
       }
     })
-    if (status === 'disabled') this.jobs.get(id)?.abort.abort()
+    if (status === 'disabled') {
+      this.jobs.get(id)?.abort.abort()
+      this.host.onMemberStatusChanged?.()
+    }
     return this.view(id)
   }
   bind(id: string, administrator = false): BindingView {

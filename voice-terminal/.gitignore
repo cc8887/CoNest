@@ -1,0 +1,5 @@
+.gradle/
+app/build/
+bridge/node_modules/
+orb-web/node_modules/
+*.log

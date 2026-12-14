@@ -8,6 +8,10 @@ import { readResource, type ResourceHost } from '../resources.ts'
 import type { Store } from '../store.ts'
 import { reportRelay, threadFollowedNotice } from '../notices.ts'
 import type { Sessions } from '../sessions.ts'
+import type { DeviceRegistry } from '../devices/registry.ts'
+import type { Members } from '../members.ts'
+import { workerSessionId } from '../../executor/dsh.ts'
+import { lanDeviceTools } from './devices.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 export interface ExecutorToolsHost {
@@ -15,6 +19,8 @@ export interface ExecutorToolsHost {
   readonly store: Pick<Store, 'tickets' | 'replyStatus' | 'atomic'>
   readonly sessions: Pick<Sessions, 'relay' | 'notify'>
   readonly resources: ResourceHost
+  readonly devices?: DeviceRegistry
+  readonly members?: Pick<Members, 'activeSessionMember'>
   /** GitHub Source context whose pull-request rules govern claiming a reported PR. */
   readonly github: SourceContext
   sendReplies(): Promise<void>
@@ -103,5 +109,8 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
         })
       },
     }),
+    ...(host.devices && host.members
+      ? lanDeviceTools(host.devices, () => host.members!.activeSessionMember(workerSessionId(ticketId)))
+      : []),
   ]
 }

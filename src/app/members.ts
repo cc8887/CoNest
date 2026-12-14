@@ -14,6 +14,7 @@ const TASK_TOOLS = new Set(['orchestrator_read', 'orchestrator_route', 'orchestr
   'orchestrator_reply', 'orchestrator_thread_unsubscribe', 'orchestrator_ack', 'orchestrator_thread_unrelated',
   'orchestrator_thread_follow', 'orchestrator_trigger_handback', 'orchestrator_report'])
 const SCHEDULE_TOOLS = new Set(['orchestrator_schedule_create', 'orchestrator_schedule_list', 'orchestrator_schedule_cancel'])
+const DEVICE_TOOLS = new Set(['lan_device_list', 'lan_device_call'])
 export const MEMBER_WEB_TOOLS: readonly string[] = ['web_search', 'web_fetch']
 
 /** Owns member grants and router addressing; models supply resource ids, never their own identity or authority. */
@@ -100,8 +101,8 @@ export class Members {
   }
   private threadOwner(id: string): string {
     const thread = this.store.threads.get(id)
-    if (!thread) return id.startsWith('weixin:') || id.startsWith('personal:') ? DENIED : SHARED
-    if (!['weixin', 'personal'].includes(thread.ref.source)) return SHARED
+    if (!thread) return id.startsWith('weixin:') || id.startsWith('personal:') || id.startsWith('voice:') ? DENIED : SHARED
+    if (!['weixin', 'personal', 'voice'].includes(thread.ref.source)) return SHARED
     const trigger = this.store.read.threadPage(id, 0, 1)[0]
     return trigger ? this.triggerOwner(trigger.id) : DENIED
   }
@@ -121,6 +122,15 @@ export class Members {
     if (!ticket || !liveTicket(ticket)) return false
     const owner = this.ticketMember(ticket)
     return owner !== undefined && this.active(owner)
+  }
+  /** Resolve the active member owning a private router Session or an open ticket's worker Session. */
+  activeSessionMember(session: string): string | undefined {
+    if (this.isRouter(session)) return this.routerMember(session)
+    const id = ticketOfSession(session)
+    const ticket = id && this.store.tickets.get(id)
+    if (!ticket || !liveTicket(ticket)) return undefined
+    const owner = this.ticketMember(ticket)
+    return owner !== undefined && this.active(owner) ? owner : undefined
   }
   private match(id: string, owner: string): boolean { return owner !== DENIED && this.allowed(id) && this.sessionOwner(id) === owner }
   canTrigger(session: string, id: string): boolean { return this.match(session, this.triggerOwner(id)) }
@@ -192,6 +202,7 @@ export class Members {
   }
   tools(session: string, name: string): boolean {
     if (SCHEDULE_TOOLS.has(name)) return this.isRouter(session)
+    if (DEVICE_TOOLS.has(name)) return this.activeSessionMember(session) !== undefined
     if (!this.isolated()) return true
     if (MEMBER_WEB_TOOLS.includes(name)) return this.canResearch(session)
     if (ADMIN.has(name) || !TASK_TOOLS.has(name)) return false

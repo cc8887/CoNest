@@ -32,3 +32,10 @@ id_ed25519
 secrets/
 model-test.env
 weixin-account.json
+
+# Android voice-terminal local build outputs and runtime logs
+voice-terminal/.gradle/
+voice-terminal/.kotlin/
+voice-terminal/app/build/
+voice-terminal/local.properties
+voice-terminal/bridge/*.log

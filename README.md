@@ -149,6 +149,7 @@ Beyond the core **Personal Portal + Weixin DM** deployment, CoNest builds on the
 | --- | --- | --- | --- |
 | **Feishu / Lark** | Available (Optional) | Self-built app integration supporting group member identity verification (`identityOnly`), in-group personal schedules (`groupSchedules`), and smart group addressing (`listen: smart`) with multi-bot routing without `@`. | [Architecture: Feishu Addressing](docs/conest/architecture.md#智能寻址) · [Schedules](docs/conest/schedules.md) |
 | **QQ Bot (Octop)** | Available (Optional, Source Only) | Connects to QQ Open Platform via a Python sidecar (`sidecars/octop-qq/bridge.py`) running Tencent Cloud Octop Gateway. Supports C2C DMs, group `@`, reply quoting, and smart group addressing (not pre-installed in the Docker image). | [QQ Bot Guide](docs/conest/octop-qq.md) |
+| **LAN Devices, MCP Tools & Voice Terminal** | Available (Optional, `lanEnabled`) | Decoupled mDNS (`_conest._tcp`) discovery, 6-digit pairing, capability pinning, WebSocket/HTTP MCP appliance tool bridge (`lan_device_list` / `lan_device_call`), and Android `voice-terminal` (v0.8). | [LAN Devices & Voice Terminal](docs/conest/lan-devices.md) |
 | **GitHub Source** | Available (Inherited, Disabled by Default) | Upstream `dsh-superagent` workflow for watching a GitHub repository and executing issue/PR tickets. Explicitly disabled in default CoNest member setups. | [SETUP.md](SETUP.md) |
 | **Legacy CLI Provisioning** | Available (Compatibility) | Static `--credentials-file` (single owner) and `--members-file` initialization for non-web deployments. | [Legacy CLI Init](docs/conest/weixin-runtime.md#兼容命令行初始化) |
 
@@ -210,6 +211,7 @@ CoNest strictly distinguishes verified runtime behavior from planned capabilitie
 | --- | --- |
 | [Feishu Smart Addressing](docs/conest/architecture.md#智能寻址) | Group identity verification (`identityOnly`), smart routing (`listen: smart`), and multi-bot coordination |
 | [QQ Bot Integration](docs/conest/octop-qq.md) | QQ Open Platform setup via Octop Gateway, group addressing, and offline tests |
+| [LAN Devices & Voice Terminal](docs/conest/lan-devices.md) | mDNS discovery, multi-tenant device registry, MCP tool bridge, and Android voice terminal |
 | [Development Plan](docs/conest/development-plan.md) | Windows/WSL2 deployment plan, 10-member / 100-task design, and phased acceptance |
 | [Upstream Provenance](docs/conest/provenance.md) | Exact upstream repository, commit history, and pinned toolchain versions |
 | [Upstream DSH Docs & SETUP](SETUP.md) | Inherited `dsh-superagent` setup and numbered architecture guides ([000 Philosophy](docs/000-philosophy.md) – [008 Cookbook](docs/008-cookbook.md)), preserved as reference rather than CoNest commitments |

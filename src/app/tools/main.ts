@@ -16,6 +16,9 @@ import type { Settings } from '../settings.ts'
 import type { Schedules } from '../schedules.ts'
 import type { Store } from '../store.ts'
 import { PrivateTurnChanged, type PrivateTurns } from '../private-turns.ts'
+import type { DeviceRegistry } from '../devices/registry.ts'
+import type { Members } from '../members.ts'
+import { lanDeviceTools } from './devices.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 const RoutingNoteSchema = z.string().trim()
@@ -35,6 +38,8 @@ export interface MainToolsHost {
   readonly assessor: Pick<MasterAssessor, 'context' | 'read' | 'decide'>
   readonly schedules: Schedules
   readonly privateTurns?: Pick<PrivateTurns, 'action' | 'idFor'>
+  readonly devices?: DeviceRegistry
+  readonly members?: Pick<Members, 'activeSessionMember'>
   readonly resources: ResourceHost
   /** Schedules a pass to carry out work queued by an Engine command (such as an Eval or ticket resume). */
   requestPass(): void
@@ -377,5 +382,8 @@ export function mainTools(host: MainToolsHost, agent: Agent, privateRouter = fal
         return saved
       },
     }),
+    ...(host.devices && host.members && privateRouter
+      ? lanDeviceTools(host.devices, () => host.members!.activeSessionMember(agent.id))
+      : []),
   ]
 }

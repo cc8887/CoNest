@@ -19,6 +19,13 @@ export const Config = s.object({
   portalOrigin: s.string().default('').description('Optional public HTTPS origin of a reverse proxy forwarding only the personal portal.'),
   portalTlsCertFile: s.string().default('').description('Optional absolute TLS certificate file for the personal portal.'),
   portalTlsKeyFile: s.string().default('').description('Optional absolute TLS key file for the personal portal.'),
+  lanEnabled: s.boolean().default(false).description('Enable the decoupled LAN device gateway (/lan/ws) and mDNS service discovery.'),
+  lanHost: s.string().default('0.0.0.0').description('LAN device gateway listen IP when lanEnabled is true.'),
+  lanPort: s.natural().max(65535).default(18765).description('LAN device gateway TCP port; 0 chooses a free port.'),
+  lanAdvertise: s.boolean().default(true).description('Advertise _conest._tcp.local. via mDNS when lanEnabled is true.'),
+  lanServiceName: s.string().default('').description('Optional mDNS instance name for _conest._tcp.local.'),
+  lanTlsCertFile: s.string().default('').description('Optional absolute TLS certificate file for the LAN device gateway.'),
+  lanTlsKeyFile: s.string().default('').description('Optional absolute TLS key file for the LAN device gateway.'),
   requireFollowUpApproval: s.boolean().default(false).description('Require member approval before following up on an eligible private ticket.'),
   promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)
     .description('Largest saved prompt configuration, in characters.').volatile(),
@@ -31,6 +38,7 @@ export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
   stateDir: string
   portal?: { host: string; port: number; origin?: string; certFile?: string; keyFile?: string }
+  lan?: { host: string; port: number; advertise?: boolean; serviceName?: string; certFile?: string; keyFile?: string }
   requireFollowUpApproval: boolean
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
@@ -48,7 +56,9 @@ export function machineOf(config: DeploymentConfig): Machine {
   if (unknown.length) throw new Error(`dsh-superagent configuration has keys it does not use: ${unknown.map(key => MOVED[key] ? `${key} (now ${MOVED[key]})` : key).join(', ')}; docs/006-deployment.md lists the keys`)
   const { stateDir, requireFollowUpApproval, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
   return { stateDir, requireFollowUpApproval, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
-    portal: { host: config.portalHost, port: config.portalPort, origin: config.portalOrigin, certFile: config.portalTlsCertFile, keyFile: config.portalTlsKeyFile } }
+    portal: { host: config.portalHost, port: config.portalPort, origin: config.portalOrigin, certFile: config.portalTlsCertFile, keyFile: config.portalTlsKeyFile },
+    ...(config.lanEnabled ? { lan: { host: config.lanHost, port: config.lanPort, advertise: config.lanAdvertise,
+      serviceName: config.lanServiceName, certFile: config.lanTlsCertFile, keyFile: config.lanTlsKeyFile } } : {}) }
 }
 
 export const GithubAccountsSchema = z.object({

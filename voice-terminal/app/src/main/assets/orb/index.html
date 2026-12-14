@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+  <title>Dither Orb</title>
+  <style>
+    html, body { margin: 0; overflow: hidden; background: transparent; }
+    #orb { position: fixed; inset: 0; display: grid; place-items: center; }
+    /* Paper's nested CSS is not parsed by the nova 8 SE's Chromium 99 WebView. */
+    #orb [data-paper-shader] { position: relative; isolation: isolate; }
+    #orb [data-paper-shader] > canvas {
+      display: block; position: absolute; inset: 0; width: 100%; height: 100%;
+    }
+  </style>
+  <script src="orb.js" defer></script>
+</head>
+<body><div id="orb"></div></body>
+</html>

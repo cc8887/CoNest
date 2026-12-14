@@ -30,9 +30,11 @@ import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 import { PORTAL_ADMIN_PATH, registrationHttp } from './portal-http.ts'
 import type { Portal } from './portal.ts'
 import type { PerformanceView, PerformanceWindow } from './performance-types.ts'
+import type { DeviceRegistry } from './devices/registry.ts'
 
 export interface HttpHost {
-  readonly registration?: { portal: Portal; origin(): string | undefined; performance(window: PerformanceWindow): PerformanceView }
+  readonly registration?: { portal: Portal; origin(): string | undefined; performance(window: PerformanceWindow): PerformanceView;
+    devices?: { registry: DeviceRegistry; lanUrl?: () => string | undefined } }
   readonly store: Store
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>
@@ -261,7 +263,7 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
         if (!loopbackHost(req.headers.host, ctx.webServer.port)) { json(res, 403, { error: 'Loopback management host required' }); return }
         if (!runtime.registration) { json(res, 503, { error: '成员注册尚未就绪' }); return }
         await registrationHttp(req, res, runtime.registration.portal, runtime.registration.origin(),
-          `${ctx.webServer.protocol ?? 'http:'}//${req.headers.host}`, runtime.registration.performance)
+          `${ctx.webServer.protocol ?? 'http:'}//${req.headers.host}`, runtime.registration.performance, runtime.registration.devices)
         return
       }
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }

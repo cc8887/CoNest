@@ -149,6 +149,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | **飞书 / Lark 接入** | 已实现（可选） | 支持自建应用订阅群事件，提供群聊主体识别（`identityOnly`）、群内个人定时任务（`groupSchedules`）以及无需 `@` 的智能群寻址（`listen: smart`）与多 Bot 职责路由。 | [飞书智能寻址](docs/conest/architecture.md#智能寻址) · [定时任务](docs/conest/schedules.md) |
 | **QQ 机器人（Octop）** | 已实现（可选，仅源码） | 通过独立的 Python 桥接进程（`sidecars/octop-qq/bridge.py`）与腾讯云 Octop Gateway 对接 QQ 开放平台，支持私聊、群 `@`、引用回复与智能群寻址（发布镜像未预装该环境）。 | [QQ 机器人接入](docs/conest/octop-qq.md) |
+| **局域网设备、MCP 家电工具与语音终端** | 已实现（可选，需启用 `lanEnabled`） | 基于 mDNS（`_conest._tcp`）双向发现、6 位配对码认领、能力快照锁定以及 WebSocket/HTTP 双模 MCP 工具桥接（`lan_device_list` / `lan_device_call`），并配套 Android 语音终端 `voice-terminal`（v0.8）。 | [局域网设备与语音终端](docs/conest/lan-devices.md) |
 | **GitHub 上游工作流** | 已实现（继承，默认关闭） | 继承自上游 `dsh-superagent` 的仓库监听与 Issue/PR 执行流程；CoNest 默认成员部署中显式禁用。 | [SETUP.md](SETUP.md) |
 | **兼容命令行初始化** | 已实现（兼容入口） | 面向非网页注册场景的 `--credentials-file`（单 owner）与 `--members-file` 静态清单初始化。 | [兼容命令行初始化](docs/conest/weixin-runtime.md#兼容命令行初始化) |
 
@@ -210,6 +211,7 @@ flowchart LR
 | --- | --- |
 | [飞书智能寻址](docs/conest/architecture.md#智能寻址) | 群聊主体识别（`identityOnly`）、智能寻址（`listen: smart`）与多 Bot 协调 |
 | [QQ 机器人接入](docs/conest/octop-qq.md) | 基于 Octop Gateway 的 QQ 开放平台配置、群聊寻址与离线回归 |
+| [局域网设备与语音终端](docs/conest/lan-devices.md) | mDNS 发现底座、通用设备注册与多租户权限、MCP 工具桥接及 Android 语音终端 |
 | [多用户开发方案](docs/conest/development-plan.md) | Windows / WSL2 部署方案、10 人与 100 任务设计及分阶段验收 |
 | [上游来源与更新方式](docs/conest/provenance.md) | 精确的上游仓库地址、提交记录与固定工具链版本 |
 | [上游 DSH 文档与 SETUP](SETUP.md) | 继承的 `dsh-superagent` 配置指南及编号文档（[000 Philosophy](docs/000-philosophy.md) – [008 Cookbook](docs/008-cookbook.md)），保留作参考而非 CoNest 产品承诺 |

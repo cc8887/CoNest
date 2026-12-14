@@ -10,12 +10,20 @@ import { Portal, PortalError } from './portal.ts'
 import type { GroupIdentity } from './group-identity.ts'
 import type { FollowUpAuthorization } from './follow-up-authorization.ts'
 import type { PerformanceView, PerformanceWindow } from './performance-types.ts'
+import type { DeviceRegistry } from './devices/registry.ts'
+import { DeviceAccessPolicySchema } from './devices/types.ts'
 
 export const PORTAL_ADMIN_PATH = '/orchestrator/registration'
 const field = z.object({ displayName: z.string().trim().min(1).max(100) }).strict()
 const pin = z.object({ attempt: z.string().min(1).max(100), pin: z.string().regex(/^\d{4,16}$/) }).strict()
 const safeId = /^[A-Za-z0-9_-]{1,80}$/
 const followUpDecision = z.object({ requestId: z.uuid(), decision: z.enum(['grant', 'deny', 'revoke']) }).strict()
+const memberPairInput = z.object({ code: z.string().trim().min(6).max(12), displayName: z.string().trim().max(80).optional() }).strict()
+const operatorPairInput = z.object({ code: z.string().trim().min(6).max(12), displayName: z.string().trim().max(80).optional(),
+  access: DeviceAccessPolicySchema }).strict()
+const outboundDeviceInput = z.object({ displayName: z.string().trim().min(1).max(80), url: z.string().trim().max(500).optional(),
+  mdnsKey: z.string().trim().max(255).optional(), bearerToken: z.string().trim().max(500).optional(),
+  access: DeviceAccessPolicySchema }).strict()
 const script = () => readFileSync(new URL('./lib/portal.js', import.meta.resolve('dsh-superagent/package.json')), 'utf8')
 function html(mode: 'admin' | 'tenant', id?: string, title = mode === 'admin' ? '成员与微信绑定' : '个人空间'): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>CoNest · ${title}</title></head><body><div id="root"></div><script id="portal-boot" type="application/json">${JSON.stringify({ mode, id })}</script><script src="${mode === 'admin' ? PORTAL_ADMIN_PATH : ''}/assets/portal.js" defer></script></body></html>`
@@ -36,8 +44,9 @@ function failure(res: ServerResponse, error: unknown): void {
 }
 const idFrom = (value: string | undefined) => { if (!value || !safeId.test(value)) throw new PortalError(404, '页面不存在'); return value }
 /** Render the operator shell after the caller has authenticated the DSH browser session. */
-export function registrationPage(res: ServerResponse, head = false, page?: 'performance'): void {
-  respond(res, 200, head ? '' : html('admin', undefined, page === 'performance' ? '性能' : undefined), 'text/html; charset=utf-8')
+export function registrationPage(res: ServerResponse, head = false, page?: 'performance' | 'devices'): void {
+  const title = page === 'performance' ? '性能' : page === 'devices' ? '局域网设备' : undefined
+  respond(res, 200, head ? '' : html('admin', undefined, title), 'text/html; charset=utf-8')
 }
 const cookieName = (id: string) => `conest_${id}`
 function cookie(req: IncomingMessage, id: string): string | undefined {
@@ -50,7 +59,8 @@ function cookieHeader(id: string, token: string, maxAge: number, secure: boolean
 
 /** Handle enrollment on a management route already admitted for the DSH owner. */
 export async function registrationHttp(req: IncomingMessage, res: ServerResponse, portal: Portal, origin: string | undefined,
-  expectedOrigin: string, performance: (window: PerformanceWindow) => PerformanceView): Promise<void> {
+  expectedOrigin: string, performance: (window: PerformanceWindow) => PerformanceView,
+  devices?: { registry: DeviceRegistry; lanUrl?: () => string | undefined }): Promise<void> {
   try {
     const url = new URL(req.url ?? '/', 'http://localhost'), path = url.pathname.slice(PORTAL_ADMIN_PATH.length)
     if (req.headers.origin && req.headers.origin !== expectedOrigin)
@@ -61,6 +71,7 @@ export async function registrationHttp(req: IncomingMessage, res: ServerResponse
       return
     }
     if (req.method === 'GET' && (path === '/performance' || path === '/performance/')) { registrationPage(res, false, 'performance'); return }
+    if (req.method === 'GET' && (path === '/devices' || path === '/devices/')) { registrationPage(res, false, 'devices'); return }
     if (req.method === 'GET' && path === '/assets/portal.js') { respond(res, 200, script(), 'application/javascript; charset=utf-8'); return }
     if (req.headers['x-orchestrator-request'] !== '1') throw new PortalError(403, '请从管理页面发起操作')
     if (req.method === 'GET' && path === '/api/performance') {
@@ -68,6 +79,36 @@ export async function registrationHttp(req: IncomingMessage, res: ServerResponse
       respond(res, 200, performance(window)); return
     }
     const pieces = path.split('/').filter(Boolean), method = req.method
+    if (pieces[0] === 'api' && pieces[1] === 'devices') {
+      if (!devices) throw new PortalError(503, '局域网设备模块未启用')
+      const { registry } = devices
+      if (pieces.length === 2 && method === 'GET') {
+        const lanUrl = devices.lanUrl?.()
+        respond(res, 200, { ...registry.operatorOverview(), ...(lanUrl ? { lanUrl } : {}) }); return
+      }
+      if (pieces.length === 3 && pieces[2] === 'pair' && method === 'POST') {
+        const value = operatorPairInput.parse(await body(req))
+        respond(res, 201, { device: registry.claimAsOperator(value.code, { displayName: value.displayName, access: value.access }) }); return
+      }
+      if (pieces.length === 3 && pieces[2] === 'outbound' && method === 'POST') {
+        const value = outboundDeviceInput.parse(await body(req, 8192))
+        respond(res, 201, { device: await registry.registerOutboundMcp(value) }); return
+      }
+      const deviceId = idFrom(pieces[2])
+      if (pieces.length === 3 && method === 'DELETE') {
+        registry.removeDevice({ kind: 'operator' }, deviceId); respond(res, 200, { ok: true }); return
+      }
+      if (pieces.length === 4 && method === 'POST') {
+        if (pieces[3] === 'approve-tools') {
+          respond(res, 200, { device: registry.approvePendingTools({ kind: 'operator' }, deviceId) }); return
+        }
+        if (pieces[3] === 'status') {
+          const value = z.object({ status: z.enum(['active', 'disabled']) }).strict().parse(await body(req))
+          respond(res, 200, { device: registry.setDeviceStatus(deviceId, value.status) }); return
+        }
+      }
+      throw new PortalError(404, '页面不存在')
+    }
     if (pieces[0] !== 'api' || pieces[1] !== 'members') throw new PortalError(404, '页面不存在')
     if (pieces.length === 2) {
       if (method === 'GET') { respond(res, 200, { members: portal.list(), portalOrigin: origin }); return }
@@ -96,7 +137,7 @@ export class PortalServer {
   private server?: Server
   private publicOrigin?: string
   constructor(private readonly portal: Portal, private readonly config: NonNullable<Machine['portal']>, private readonly groupIdentity?: GroupIdentity,
-    private readonly followUpAuthorization?: FollowUpAuthorization) {}
+    private readonly followUpAuthorization?: FollowUpAuthorization, private readonly devices?: DeviceRegistry) {}
   get origin(): string | undefined { return this.publicOrigin }
   async start(): Promise<void> {
     const { host, port, origin, certFile, keyFile } = this.config
@@ -132,6 +173,23 @@ export class PortalServer {
       respond(res, 200, { ok: true }, undefined, { 'set-cookie': cookieHeader(id, access.token, access.maxAge, origin.startsWith('https:')) }); return
     }
     this.portal.authenticate(id, token)
+    if (action === 'devices' && this.devices) {
+      if (parts.length === 4 && method === 'GET') {
+        respond(res, 200, { devices: this.devices.listForMember(id) }); return
+      }
+      if (parts.length === 5 && parts[4] === 'pair' && method === 'POST') {
+        const value = memberPairInput.parse(await body(req))
+        respond(res, 201, { device: this.devices.claimForMember(id, value.code, value.displayName) }); return
+      }
+      if (parts.length === 5 && method === 'DELETE') {
+        this.devices.removeDevice({ kind: 'member', memberId: id }, idFrom(parts[4]))
+        respond(res, 200, { ok: true }); return
+      }
+      if (parts.length === 6 && parts[5] === 'approve-tools' && method === 'POST') {
+        const device = this.devices.approvePendingTools({ kind: 'member', memberId: id }, idFrom(parts[4]))
+        respond(res, 200, { device }); return
+      }
+    }
     if (action === 'feishu-binding' && this.groupIdentity) {
       if (parts.length === 4) {
         if (method === 'GET') { respond(res, 200, this.groupIdentity.status(id, token!)); return }

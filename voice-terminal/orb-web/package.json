@@ -1,0 +1,11 @@
+{
+  "name": "conest-orb-web",
+  "private": true,
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": {
+    "@paper-design/shaders-react": "0.0.77",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

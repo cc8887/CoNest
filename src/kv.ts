@@ -11,6 +11,7 @@ import type { FeishuMemberBinding, FeishuPairing, GroupMatch, GroupScheduleOrigi
 import type { Schedule } from './app/schedules.ts'
 import type { FollowUpAuthorizationRecord } from './app/follow-up-authorization.ts'
 import type { PrivateTurn } from './app/private-turns.ts'
+import type { LanDeviceRecord } from './app/devices/types.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
 export type Key<V> = string & { readonly __value?: V }
@@ -55,6 +56,10 @@ export const KV = {
     invite: family<PortalInvite, [member: string]>('portal-invite:'), access: family<PortalAccess, [digest: string]>('portal-access:'),
     epoch: family<number, [member: string]>('portal-epoch:'), feishuPairing: family<FeishuPairing>('portal-feishu-pairing:'),
     feishuCode: family<string>('portal-feishu-code:') },
+  /** LAN Devices: decoupled household/private device registry, capability snapshots and hashed bearer tokens. */
+  devices: { serverId: record<string>('lan-server-id'),
+    record: family<LanDeviceRecord, [device: string]>('lan-device:'),
+    token: family<string, [digest: string]>('lan-device-token:') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */

@@ -22,6 +22,10 @@ import { testMachine } from './deployment.ts'
 import type { WeixinClient } from '../../src/sources/weixin-api.ts'
 import type { OctopTransportOptions, QqTransportFactory } from '../../src/sources/octop-transport.ts'
 import type { PrivateTurnTiming } from '../../src/app/private-turns.ts'
+import type { Machine } from '../../src/deployment.ts'
+import type { LanDiscovery } from '../../src/infra/lan-discovery.ts'
+import type { HttpMcpDriver } from '../../src/app/devices/http-mcp-driver.ts'
+import type { VoiceSpeechProvider } from '../../src/sources/voice.ts'
 
 export const MEMBER = 'ou_alice'
 export const CHAT = 'oc_team'
@@ -142,6 +146,7 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
  * @param options.stateDir - a caller-owned directory whose database survives stop and can be reopened.
  */
 export async function startRuntime(seed?: (store: Store) => void, options: { database?: string; stateDir?: string; members?: readonly string[]; portal?: boolean;
+  lan?: boolean | Machine['lan']; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver; voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number;
   requireFollowUpApproval?: boolean;
   existingSessions?: ReadonlyMap<string, string>;
   weixin?: WeixinClient; llmStream?: Context['llm']['stream']; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory;
@@ -291,10 +296,14 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
       seed?.(seeded)
     } finally { seeded.close() }
   }
+  const lanConfig = options.lan === true ? { host: '127.0.0.1', port: 0, advertise: true } : options.lan || undefined
   const runtime = new Runtime(ctx, testMachine({ stateDir: directory, requireFollowUpApproval: options.requireFollowUpApproval ?? false,
-    ...options.portal ? { portal: { host: '127.0.0.1', port: 0 } } : {} }), vi.fn(),
+    ...options.portal ? { portal: { host: '127.0.0.1', port: 0 } } : {},
+    ...lanConfig ? { lan: lanConfig } : {} }), vi.fn(),
     { weixin: options.weixin, bindingPollMs: options.weixin ? 10 : undefined, qq: options.qq, qqTransport: options.qqTransport,
-      privateTurnTiming: options.privateTurnTiming ?? { quietMs: 0 } })
+      privateTurnTiming: options.privateTurnTiming ?? { quietMs: 0 },
+      lanDiscovery: options.lanDiscovery, httpMcp: options.httpMcp,
+      voiceSpeech: options.voiceSpeech, voiceFrameIntervalMs: options.voiceFrameIntervalMs })
   await runtime.ready
   runtime.sources.register(options.feishuReply ? createFeishuKind(options.feishuReply) : feishuKind)
   runtime.sources.register(githubKind)

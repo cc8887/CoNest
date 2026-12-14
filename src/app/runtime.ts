@@ -64,6 +64,11 @@ import { WeixinConfigSchema } from '../sources/weixin-config.ts'
 import { Schedules, groupScheduleAck } from './schedules.ts'
 import { QqIngress, qqLaunch, type QqConfig } from './qq-ingress.ts'
 import { OctopTransport, type OctopTransportOptions, type QqTransportFactory } from '../sources/octop-transport.ts'
+import { BonjourLanDiscovery, type LanDiscovery } from '../infra/lan-discovery.ts'
+import { DeviceRegistry } from './devices/registry.ts'
+import type { HttpMcpDriver } from './devices/http-mcp-driver.ts'
+import { LanGatewayServer } from './devices/ws-gateway.ts'
+import { VoiceSurface, type VoiceConfig, type VoiceSpeechProvider } from '../sources/voice.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
@@ -96,6 +101,10 @@ export class Runtime extends Service implements SourceHost {
   readonly masterId: string
   readonly members: Members
   readonly portal: Portal
+  readonly devices: DeviceRegistry
+  readonly lanDiscovery?: LanDiscovery
+  readonly lanGateway?: LanGatewayServer
+  readonly voiceSurface?: VoiceSurface
   readonly followUpAuthorization: FollowUpAuthorization
   readonly portalServer?: PortalServer
   private readonly sourceLinks = new TextCache(200_000)
@@ -111,7 +120,8 @@ export class Runtime extends Service implements SourceHost {
   private quiet = 0
   constructor(ctx: Context, readonly machine: Machine, restart: () => void, adapters: {
     weixin?: WeixinClient; bindingPollMs?: number; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory
-    privateTurnTiming?: PrivateTurnTiming
+    privateTurnTiming?: PrivateTurnTiming; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver
+    voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number
   } = {}) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -133,6 +143,12 @@ export class Runtime extends Service implements SourceHost {
       const masterId = this.masterId = store.get(KV.runtime.masterId) ?? `orchestrator-${key(machine.stateDir)}`
       store.set(KV.runtime.masterId, masterId)
       const members = this.members = new Members(store, masterId)
+      const lanDiscovery = this.lanDiscovery = adapters.lanDiscovery
+        ?? (machine.lan ? new BonjourLanDiscovery({ onError: err => report(err) }) : undefined)
+      const devices = this.devices = new DeviceRegistry(store, members, {
+        discovery: lanDiscovery,
+        httpMcp: adapters.httpMcp,
+      })
       const privateTurns = new PrivateTurns(store, members, {
         candidate: id => runtime.engine.candidate(id), decide: (id, outcome) => runtime.engine.decide(id, outcome),
       }, adapters.privateTurnTiming)
@@ -300,15 +316,36 @@ export class Runtime extends Service implements SourceHost {
             memberId ? personalTrigger(memberId, trigger.id, '', trigger.at).id : trigger.id, open)
         } }
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, schedules, privateTurns,
+        devices, members,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
       this.portal = new Portal({ store, members, settings: this.settings, stateDir: machine.stateDir, engine, schedules, lifetime: this.lifetime,
         workerTurnStartedAt: id => sessions.workerTurnStartedAt(id),
+        onMemberStatusChanged: () => { devices.enforceActiveOwners() },
         receive: trigger => passes.receive(trigger), requestPass: () => passes.request() }, adapters.weixin, { pollMs: adapters.bindingPollMs })
       if (machine.portal) {
         this.disposers.push(sources.register(personalKind(id => !!WeixinConfigSchema.parse(store.settings().sources.weixin?.config ?? {}).members?.some(member => member.id === id && member.status === 'active'))))
-        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization)
+        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices)
+      }
+      if (machine.lan) {
+        const voice = this.voiceSurface = new VoiceSurface({
+          store,
+          members,
+          devices,
+          speech: adapters.voiceSpeech,
+          lifetime: this.lifetime,
+          personalEnabled: () => store.settings().sources.personal?.enabled === true && sources.instance('personal')?.enabled === true,
+          config: () => sources.instance<VoiceConfig>('voice')?.config ?? { vadRmsThreshold: 450, vadSilenceMs: 700, maxUtteranceMs: 15000 },
+          receive: trigger => passes.receive(trigger),
+          frameIntervalMs: adapters.voiceFrameIntervalMs,
+        })
+        this.disposers.push(sources.register(voice.kind))
+        this.lanGateway = new LanGatewayServer(devices, machine.lan, {
+          discovery: lanDiscovery,
+          health: board.claim('lan', { state: 'starting', detail: '' }),
+        })
+        this.disposers.push(this.lanGateway.subscribeVoice(voice.attachSession))
       }
       const qqOptions = machine.portal && (adapters.qq ?? qqLaunch())
       const qqTransport = machine.portal && (adapters.qqTransport ?? (qqOptions
@@ -370,6 +407,7 @@ export class Runtime extends Service implements SourceHost {
     // Install the product landing route before yielding, so browser handoff cannot fall through to the DSH index.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()), this.performance.startRetention())
     await this.portalServer?.start()
+    await this.lanGateway?.start()
     this.portal.resume()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
@@ -392,7 +430,8 @@ export class Runtime extends Service implements SourceHost {
     const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks, setup, passes } = this
     return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks,
       get ready() { return runtime.ready },
-      registration: { portal: this.portal, origin: () => this.portalServer?.origin, performance: window => this.performance.view(window) },
+      registration: { portal: this.portal, origin: () => this.portalServer?.origin, performance: window => this.performance.view(window),
+        devices: { registry: this.devices, lanUrl: () => this.lanGateway?.url } },
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
@@ -404,7 +443,9 @@ export class Runtime extends Service implements SourceHost {
     this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
     try {
       this.assessor.stop()
-      await Promise.allSettled([this.portal.stop(), this.portalServer?.stop(), this.qqRunning])
+      await Promise.allSettled([this.portal.stop(), this.portalServer?.stop(), this.lanGateway?.stop(), this.qqRunning])
+      this.devices.close()
+      await this.lanDiscovery?.close().catch(() => undefined)
       const ids = [this.masterId, ...this.members.routers(), ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))]
       const agents = ids.map(id => this.ctx.agents.get(id as SessionId)).filter((agent): agent is Agent => agent !== undefined)
       for (const agent of agents) agent.cancel({ kind: 'user' }, { keepInbox: true })

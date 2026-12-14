@@ -1,7 +1,8 @@
 /** Standalone operator and personal-tenant webpages; no DSH management code or credentials enter the tenant bundle. */
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { PersonalSpace, PersonalTask, PersonalView, RegistrationView } from '../app/portal-types.ts'
+import type { OperatorDevicesView, PersonalSpace, PersonalTask, PersonalView, RegistrationView } from '../app/portal-types.ts'
+import type { LanDeviceView } from '../app/devices/types.ts'
 import type { PerformanceMetric, PerformanceView, PerformanceWindow } from '../app/performance-types.ts'
 import css from './portal.css?raw'
 
@@ -9,6 +10,7 @@ const style = document.createElement('style'); style.textContent = css; document
 const boot = JSON.parse(document.getElementById('portal-boot')!.textContent!) as { mode: 'admin' | 'tenant'; id?: string }
 const ADMIN = '/orchestrator/registration/api/members'
 const PERFORMANCE = '/orchestrator/registration/performance'
+const DEVICES = '/orchestrator/registration/devices'
 const phaseNames: Record<string, string> = { creating: '正在生成二维码', waiting: '等待微信扫码', scanned: '已扫码，请在微信中确认',
   needs_pin: '微信需要验证 PIN', saving: '正在关联个人空间', bound: '微信已绑定', expired: '二维码已过期', failed: '绑定未完成', cancelled: '绑定已取消' }
 const stages: Record<string, string> = { claiming: '等待群成员认领', queued: '排队中', working: '执行中', person: '等待确认', idle: '等待继续', ended: '已结束' }
@@ -98,10 +100,62 @@ function FeishuConnection({ base }: { base: string }) {
           <button disabled={busy} onClick={() => void perform('start')}>{data.status === 'waiting' ? '重新生成配对指令' : '生成配对指令'}</button></>}
   </section>
 }
-function AdminLayout({ page, children }: { page: 'members' | 'performance'; children: ReactNode }) {
+function LanDeviceConnection({ base }: { base: string }) {
+  const path = `${base}/devices`
+  const load = useCallback(() => request<{ devices: LanDeviceView[] }>(path), [path])
+  const { data, reload } = useData(load, true, 3000)
+  const [code, setCode] = useState(''), [label, setLabel] = useState(''), [busy, setBusy] = useState(false), [msg, setMsg] = useState('')
+  async function pair(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setMsg('')
+    try {
+      await request(`${path}/pair`, 'POST', { code, ...(label.trim() ? { displayName: label.trim() } : {}) })
+      setCode(''); setLabel(''); setMsg('局域网终端已绑定到你的个人空间。'); await reload()
+    } catch (err) { setMsg((err as Error).message) } finally { setBusy(false) }
+  }
+  async function act(deviceId: string, kind: 'approve' | 'remove') {
+    setBusy(true); setMsg('')
+    try {
+      if (kind === 'approve') await request(`${path}/${deviceId}/approve-tools`, 'POST')
+      else await request(`${path}/${deviceId}`, 'DELETE')
+      await reload()
+    } catch (err) { setMsg((err as Error).message) } finally { setBusy(false) }
+  }
+  const devices = data?.devices ?? []
+  return <section className="task-section">
+    <div className="section-heading"><h2>局域网终端与智能设备</h2><span className="hint">{devices.length} 台可用</span></div>
+    <p>打开同一局域网内的 CoNest 语音终端后，输入屏幕显示的 6 位配对码即可绑定为你的专属语音入口与可控终端。</p>
+    <Notice text={msg} />
+    <form className="create-form" onSubmit={event => void pair(event)}>
+      <div className="inline-form">
+        <input aria-label="6位设备配对码" placeholder="6 位配对码（如 482915）" inputMode="numeric" pattern="[0-9\s]{6,8}" required maxLength={8} value={code} onChange={event => setCode(event.target.value)} />
+        <input aria-label="设备名称（可选）" placeholder="备注名称（如 书房语音屏）" maxLength={80} value={label} onChange={event => setLabel(event.target.value)} />
+        <button disabled={busy}>{busy ? '绑定中…' : '绑定终端'}</button>
+      </div>
+    </form>
+    {devices.map(dev => <article className="task-row" key={dev.id}>
+      <div className="task-main">
+        <span className={`task-stage ${dev.online ? 'stage-working' : 'stage-idle'}`}>
+          {dev.online ? '在线' : '离线'} · {dev.accessScope === 'private' ? '个人专属' : '家庭共享'}
+        </span>
+        <h3>{dev.displayName}</h3>
+        <p>
+          {dev.surfaces.includes('voice') ? '语音交互入口 · ' : ''}
+          {dev.approvedTools.length ? `可调用工具（${dev.approvedTools.map(item => item.name).join('、')}）` : '暂无已启用工具'}
+        </p>
+        {dev.pendingToolsCount > 0 && <p className="hint">设备上报了 {dev.pendingToolsCount} 项工具变更，确认后才对智能体开放。</p>}
+      </div>
+      <div className="button-row">
+        {dev.pendingToolsCount > 0 && dev.accessScope === 'private' && <button disabled={busy} onClick={() => void act(dev.id, 'approve')}>批准工具变更</button>}
+        {dev.accessScope === 'private' && <button className="secondary" disabled={busy} onClick={() => void act(dev.id, 'remove')}>解除绑定</button>}
+      </div>
+    </article>)}
+  </section>
+}
+function AdminLayout({ page, children }: { page: 'members' | 'performance' | 'devices'; children: ReactNode }) {
   return <div className="shell"><aside className="sidebar"><Brand /><div className="nav-label">平台管理</div>
     <nav aria-label="平台管理">
       <a className={`nav-item console-link ${page === 'members' ? 'active' : ''}`} href="/" aria-current={page === 'members' ? 'page' : undefined}>◇　成员与微信</a>
+      <a className={`nav-item console-link ${page === 'devices' ? 'active' : ''}`} href={DEVICES} aria-current={page === 'devices' ? 'page' : undefined}>◈　局域网设备</a>
       <a className={`nav-item console-link ${page === 'performance' ? 'active' : ''}`} href={PERFORMANCE} aria-current={page === 'performance' ? 'page' : undefined}>性能</a>
       <a className="nav-item console-link" href="/index.html" target="_blank" rel="noopener noreferrer">⚙　高级控制台 ↗</a>
     </nav>
@@ -160,6 +214,108 @@ function PerformancePage() {
         <li>前台排队计至消息进入模型步骤。工单排队计至 worker 接手。微信投递包含发件箱等待和重试，发送尝试按每次发送单独统计。</li>
       </ul>
     </details>
+  </AdminLayout>
+}
+
+function DevicesPage() {
+  const api = '/orchestrator/registration/api/devices'
+  const load = useCallback(() => request<OperatorDevicesView>(api, 'GET', undefined, true), [])
+  const { data, error, reload } = useData(load, true, 3000)
+  const [code, setCode] = useState(''), [pairName, setPairName] = useState('')
+  const [mcpName, setMcpName] = useState(''), [mcpUrl, setMcpUrl] = useState(''), [mcpToken, setMcpToken] = useState('')
+  const [busy, setBusy] = useState(false), [notice, setNotice] = useState('')
+  async function pairHousehold(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setNotice('')
+    try {
+      await request(`${api}/pair`, 'POST', { code, ...(pairName.trim() ? { displayName: pairName.trim() } : {}), access: { scope: 'household' } }, true)
+      setCode(''); setPairName(''); setNotice('公共局域网终端已绑定。'); await reload()
+    } catch (err) { setNotice((err as Error).message) } finally { setBusy(false) }
+  }
+  async function onboardMcp(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setNotice('')
+    try {
+      await request(`${api}/outbound`, 'POST', {
+        displayName: mcpName.trim(), url: mcpUrl.trim(),
+        ...(mcpToken.trim() ? { bearerToken: mcpToken.trim() } : {}),
+        access: { scope: 'household' },
+      }, true)
+      setMcpName(''); setMcpUrl(''); setMcpToken(''); setNotice('局域网 MCP 智能设备已纳管。'); await reload()
+    } catch (err) { setNotice((err as Error).message) } finally { setBusy(false) }
+  }
+  async function onboardDiscovered(mdnsKey: string, name: string) {
+    setBusy(true); setNotice('')
+    try {
+      await request(`${api}/outbound`, 'POST', { displayName: name, mdnsKey, access: { scope: 'household' } }, true)
+      setNotice(`已纳管局域网设备：${name}`); await reload()
+    } catch (err) { setNotice((err as Error).message) } finally { setBusy(false) }
+  }
+  async function deviceAction(id: string, kind: 'approve' | 'toggle' | 'delete', currentStatus?: 'active' | 'disabled') {
+    setBusy(true); setNotice('')
+    try {
+      if (kind === 'approve') await request(`${api}/${id}/approve-tools`, 'POST', undefined, true)
+      else if (kind === 'toggle') await request(`${api}/${id}/status`, 'POST', { status: currentStatus === 'active' ? 'disabled' : 'active' }, true)
+      else await request(`${api}/${id}`, 'DELETE', undefined, true)
+      await reload()
+    } catch (err) { setNotice((err as Error).message) } finally { setBusy(false) }
+  }
+  return <AdminLayout page="devices">
+    <header className="hero">
+      <span className="eyebrow">LAN DISCOVERY &amp; MCP TOOLS</span>
+      <h1>局域网设备与智能家居</h1>
+      <p>统一管理 mDNS 自动发现的语音终端与家庭 MCP 智能设备。{data?.lanUrl ? `局域网接入端点：${data.lanUrl}` : ''}</p>
+    </header>
+    <Notice text={notice || error?.message} />
+    <section className="task-section">
+      <div className="section-heading"><h2>mDNS 自动发现设备</h2><span className="hint">{data?.discovered.length ?? 0} 台在线广播</span></div>
+      {!data?.discovered.length && <div className="empty">当前局域网内暂未扫到未纳管的 `_mcp._tcp` / `_home-assistant._tcp` 广播设备。</div>}
+      {data?.discovered.map(peer => <article className="task-row" key={peer.key}>
+        <div className="task-main">
+          <h3>{peer.name} <small>({peer.type})</small></h3>
+          <p>{(peer.addresses[0] || peer.host)}:{peer.port}{peer.txt.path ?? ''}</p>
+        </div>
+        {peer.onboardedDeviceId ? <span className="hint">已纳管</span>
+          : <button disabled={busy} onClick={() => void onboardDiscovered(peer.key, peer.name)}>纳管为家庭设备</button>}
+      </article>)}
+    </section>
+    <section className="task-section">
+      <div className="section-heading"><h2>配对公共终端 / 接入外部 MCP 家电</h2></div>
+      <form className="create-form" onSubmit={event => void pairHousehold(event)}>
+        <label>通过 6 位配对码认领家庭公共终端</label>
+        <div className="inline-form">
+          <input placeholder="6 位配对码" inputMode="numeric" required maxLength={8} value={code} onChange={event => setCode(event.target.value)} />
+          <input placeholder="设备名称（如 客厅 7 寸屏）" maxLength={80} value={pairName} onChange={event => setPairName(event.target.value)} />
+          <button disabled={busy}>绑定公共终端</button>
+        </div>
+      </form>
+      <form className="create-form" onSubmit={event => void onboardMcp(event)}>
+        <label>通过 HTTP MCP 地址接入智能家居网关（如 Home Assistant MCP Server）</label>
+        <div className="inline-form">
+          <input placeholder="设备名称（如 全屋家电中枢）" required maxLength={80} value={mcpName} onChange={event => setMcpName(event.target.value)} />
+          <input placeholder="http://192.168.1.x:8123/mcp_server/http" required maxLength={500} value={mcpUrl} onChange={event => setMcpUrl(event.target.value)} />
+          <input type="password" placeholder="Bearer Token（可选）" maxLength={500} value={mcpToken} onChange={event => setMcpToken(event.target.value)} />
+          <button disabled={busy}>纳管 MCP 设备</button>
+        </div>
+      </form>
+    </section>
+    <section className="task-section">
+      <div className="section-heading"><h2>已注册设备目录</h2><span className="hint">{data?.devices.length ?? 0} 台</span></div>
+      {!data?.devices.length && <div className="empty">尚未绑定任何局域网终端或智能家电。</div>}
+      {data?.devices.map(dev => <article className="task-row" key={dev.id}>
+        <div className="task-main">
+          <span className={`task-stage ${dev.status === 'disabled' ? 'stage-ended' : dev.online ? 'stage-working' : 'stage-idle'}`}>
+            {dev.status === 'disabled' ? '已停用' : dev.online ? '在线' : '离线'} · {dev.accessScope === 'private' ? `个人（${dev.ownerMemberId ?? ''}）` : '家庭共享'}
+          </span>
+          <h3>{dev.displayName}</h3>
+          <p>{dev.surfaces.includes('voice') ? '语音终端 · ' : ''}{dev.approvedTools.length ? `已授权工具：${dev.approvedTools.map(t => t.name).join('、')}` : '无 MCP 工具'}</p>
+          {dev.pendingToolsCount > 0 && <p className="hint">有 {dev.pendingToolsCount} 项待审批的新增或变更工具。</p>}
+        </div>
+        <div className="button-row">
+          {dev.pendingToolsCount > 0 && <button disabled={busy} onClick={() => void deviceAction(dev.id, 'approve')}>批准工具变更</button>}
+          <button className="secondary" disabled={busy} onClick={() => void deviceAction(dev.id, 'toggle', dev.status)}>{dev.status === 'active' ? '停用' : '启用'}</button>
+          <button className="text-button danger" disabled={busy} onClick={() => void deviceAction(dev.id, 'delete')}>移除</button>
+        </div>
+      </article>)}
+    </section>
   </AdminLayout>
 }
 
@@ -243,7 +399,7 @@ function Tenant() {
     <div className="topline"><span>个人空间 / {tab === 'tasks' ? '我的任务' : '渠道连接'}</span><span className="pill">仅本人可见</span></div>
     <header className="hero"><span className="eyebrow">YOUR SPACE, YOUR PACE</span><h1>{tab === 'tasks' ? `你好，${member.displayName}` : '连接你的消息渠道'}</h1><p>{tab === 'tasks' ? '把需要处理的事情交给 CoNest，在这里查看进度与结果。' : '绑定你的账号，在消息中发起个人任务。'}</p></header>
     <Notice text={notice || error?.message} />
-    {tab === 'wechat' ? <><Binding member={member} admin={false} perform={perform} /><FeishuConnection base={base} /></> : <>
+    {tab === 'wechat' ? <><Binding member={member} admin={false} perform={perform} /><FeishuConnection base={base} /><LanDeviceConnection base={base} /></> : <>
       <div className="stats"><div><span>我的任务</span><strong>{data.total}</strong></div><div><span>微信连接</span><strong className="small-value">{member.bound ? '已绑定' : '待扫码'}</strong></div><div><span>执行方式</span><strong className="small-value">按队列处理</strong></div></div>
       {!member.bound && <div className="connect-banner"><div><strong>把微信也连接进来</strong><p>网页和微信中的任务属于同一个个人空间。</p></div><button className="secondary" onClick={() => setTab('wechat')}>去扫码绑定</button></div>}
       <section className="composer"><h2>新任务</h2><form onSubmit={event => void submit(event)}><label className="sr-only" htmlFor="new-task">描述需要处理的事情</label><textarea id="new-task" placeholder="例如：帮我整理明天出行前的准备清单…" required maxLength={8000} value={text} onChange={event => setText(event.target.value)} rows={3} />
@@ -273,4 +429,5 @@ function Tenant() {
   </div>
 }
 createRoot(document.getElementById('root')!).render(boot.mode === 'tenant' ? <Tenant />
-  : location.pathname.replace(/\/$/, '') === PERFORMANCE ? <PerformancePage /> : <Admin />)
+  : location.pathname.replace(/\/$/, '') === PERFORMANCE ? <PerformancePage />
+  : location.pathname.replace(/\/$/, '') === DEVICES ? <DevicesPage /> : <Admin />)
