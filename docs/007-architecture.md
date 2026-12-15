@@ -342,6 +342,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/schedules.ts` | Member-owned schedules, transactional due-ticket creation, and Feishu group confirmation checks |
 | `src/app/follow-up-authorization.ts` | Optional, durable approvals for a member's private ticket; no per-ticket approval by default and no autonomous execution |
 | `src/app/portal.ts` | Browser enrollment, private credential persistence, one-time access links, tenant sessions and scoped task operations |
+| `src/app/portal-credentials.ts` | Random web-access credentials and their persisted digests |
+| `src/app/voice-guests.ts` | Durable voice guest grants, ticket association and single-request pickup |
 | `src/app/portal-types.ts` | Credential-free registration and personal-page contracts |
 | `src/app/portal-http.ts` | DSH-authenticated registration and a separate-origin personal HTTP server |
 | `src/app/performance.ts` | Retained timing samples from managed model streams, assignment queues and Weixin delivery |
@@ -360,6 +362,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/tool.ts` | The `Tool` type, `readTool`, the `orchestrator_read` of both roles, and `AcknowledgementSchema` |
 | `src/app/tools/main.ts` | The main Session's tools |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
+| `src/app/tools/devices.ts` | Member-scoped device tools for routers and workers |
+| `src/app/devices/types.ts` | Device identity, access, capabilities and API shapes |
+| `src/app/devices/registry.ts` | Device pairing, mDNS peer tracking and host-side MCP authorization |
+| `src/app/devices/ws-gateway.ts` | Paired LAN WebSocket transport, MCP and independently switched voice callbacks |
+| `src/app/devices/http-mcp-driver.ts` | Client for external device MCP services over Streamable HTTP |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
@@ -376,8 +383,15 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/infra/paths.ts` | The package's root, where packaged files are |
 | `src/infra/text.ts` | Word counts and the chat message limit, `fill` and `sameName` |
 | `src/infra/health.ts` | The `HealthBoard`, every part's health entry, each claimed by its one writer |
+| `src/infra/lan-discovery.ts` | mDNS publication and discovery with a deterministic in-process network for tests |
 | `src/sources/kind.ts` | The `SourceKind` protocol |
 | `src/sources/registry.ts` | `SourceRegistry` |
+| `src/sources/voice.ts` | Private and shared-room session binding, voice configuration and source registration |
+| `src/sources/voice/pcm.ts` | PCM16 framing and bounded voice activity detection |
+| `src/sources/voice/ambient.ts` | Room address gating, ephemeral speaker state and delegation to CoNest |
+| `src/sources/voice/live.ts` | GPT-Live primary WebSocket transport and paced PCM transfer |
+| `src/sources/voice/analysis.ts` | Bounded IPC from room sessions to the local acoustic process |
+| `src/sources/voice/sherpa-worker.ts` | Local speech recognition, speaker diarization and temporary speaker matching |
 | `src/sources/host.ts` | `SourceHost`, `SourceContext`, `Health`, `health` and the fixed health texts |
 | `src/sources/poll.ts` | What GitHub and Feishu polling share: `POLL_HORIZON_MS`, `polled`, `cursorAt`, and `pollThreads`, which keeps a failure on its Thread as `pollError` |
 | `src/sources/github.ts` | The GitHub kind and plugin entry, exported as `./github-watch`: a poll round of notifications, the pull requests of open Tickets with their CI, and subscribed Threads |
@@ -496,6 +510,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/offline-group-collaboration.spec.ts` | Timed group follow-ups and inferred claims through shared ingress, SQLite, the queue, and a simulated Feishu connection |
 | `tests/offline-proactive-private.spec.ts` | Private proactive reply, ticket, and schedule scenarios through the Runtime |
 | `tests/offline-im.spec.ts` | Feishu, Weixin and QQ transport substitutes driving real Source admission, private routing, replay and outbox replies |
+| `tests/lan-discovery.spec.ts` | LAN service identity, discovery, updates and withdrawal |
+| `tests/offline-lan-devices.spec.ts` | Device pairing and MCP, optional LAN startup recovery, hot voice switching, mock GPT-Live, and guest pickup and ticket recovery |
 | `tests/offline-private-turns.spec.ts` | Private-chat collection, correction, revision fencing and replay through the Runtime and SQLite |
 | `tests/group-identity.spec.ts` | Live Feishu group sender matching for ten same-named members, identity proof, scope checks and revocation |
 | `tests/group-address.spec.ts` | Feishu group recipient priority, concurrent delivery, semantic silence, and direct replies through the Runtime |

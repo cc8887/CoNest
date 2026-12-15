@@ -1,7 +1,10 @@
 package com.conest.voiceterminal
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +45,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -61,9 +65,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import com.conest.voiceterminal.VoiceSessionController.EntryKind
 import com.conest.voiceterminal.VoiceSessionController.OrbState
 import com.conest.voiceterminal.VoiceSessionController.VoiceDialogueItem
+import com.conest.voiceterminal.VoiceSessionController.VoicePickup
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -90,6 +96,8 @@ private data class VoiceFrame(
     val pairingCode: String,
     val caption: String,
     val dialogue: List<VoiceDialogueItem>,
+    val speakerLabel: String,
+    val pickups: List<VoicePickup>,
 )
 
 private fun voiceFrame(): VoiceFrame {
@@ -103,6 +111,8 @@ private fun voiceFrame(): VoiceFrame {
         pairingCode = VoiceService.pairingCode(),
         caption = VoiceService.orbCaption(state),
         dialogue = VoiceService.dialogueItems(),
+        speakerLabel = VoiceService.speakerLabel(),
+        pickups = VoiceService.voicePickups(),
     )
 }
 
@@ -117,6 +127,7 @@ internal fun TerminalHome(
 ) {
     var voice by remember { mutableStateOf(voiceFrame()) }
     var tick by remember { mutableIntStateOf(0) }
+    var showingPickup by remember { mutableStateOf(false) }
     val currentTap by rememberUpdatedState(onTap)
     val currentMute by rememberUpdatedState(onMute)
     val desktop = LocalConfiguration.current.smallestScreenWidthDp >= 600
@@ -131,6 +142,8 @@ internal fun TerminalHome(
     }
 
     val accent = CyberPalette.accentFor(voice.state)
+    LaunchedEffect(voice.pickups.isEmpty()) { if (voice.pickups.isEmpty()) showingPickup = false }
+    if (showingPickup && voice.pickups.isNotEmpty()) PickupDialog(voice.pickups) { showingPickup = false }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(CyberPalette.VoidBg)) {
         val cutout = WindowInsets.displayCutout.asPaddingValues()
@@ -297,12 +310,23 @@ internal fun TerminalHome(
                     desktop = desktop,
                 )
 
+                if (voice.speakerLabel.isNotBlank() && (voice.state == OrbState.THINKING || voice.state == OrbState.SPEAKING)) {
+                    BasicText(voice.speakerLabel, style = TerminalTypography.micro)
+                }
+
                 if (hasPairing) {
                     PixelPairingKeycard(
                         code = voice.pairingCode,
                         compact = terminalExpanded,
                         desktop = desktop,
                     )
+                }
+                if (voice.pickups.isNotEmpty()) {
+                    BasicText("扫码取件 (${voice.pickups.size})", Modifier
+                        .clickable(role = Role.Button) { showingPickup = true }
+                        .border(1.dp, CyberPalette.PairingGold)
+                        .background(CyberPalette.PanelBg)
+                        .padding(horizontal = 14.dp, vertical = 10.dp), TerminalTypography.body)
                 }
             }
 
@@ -327,6 +351,32 @@ internal fun TerminalHome(
             desktop = desktop,
             modifier = Modifier.fillMaxSize(),
         )
+    }
+}
+
+@Composable
+private fun PickupDialog(pickups: List<VoicePickup>, onClose: () -> Unit) {
+    var index by remember { mutableIntStateOf(pickups.lastIndex) }
+    val selected = index.coerceIn(pickups.indices)
+    val pickup = pickups[selected]
+    val qr = remember(pickup.qr) {
+        runCatching {
+            val bytes = Base64.decode(pickup.qr.substringAfter(','), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    Dialog(onDismissRequest = onClose) {
+        Column(Modifier.background(CyberPalette.PanelBg).border(1.dp, CyberPalette.PairingGold).padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            BasicText("语音工单取件 ${selected + 1}/${pickups.size}", style = TerminalTypography.body)
+            if (qr != null) Image(qr, "本单领取二维码", Modifier.size(230.dp))
+            else BasicText(pickup.url, style = TerminalTypography.micro)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (selected > 0) BasicText("上一单", Modifier.clickable(role = Role.Button) { index = selected - 1 }.padding(8.dp), TerminalTypography.body)
+                if (selected < pickups.lastIndex) BasicText("下一单", Modifier.clickable(role = Role.Button) { index = selected + 1 }.padding(8.dp), TerminalTypography.body)
+                BasicText("关闭", Modifier.clickable(role = Role.Button, onClick = onClose).padding(8.dp), TerminalTypography.body)
+            }
+        }
     }
 }
 

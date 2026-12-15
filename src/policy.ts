@@ -201,6 +201,11 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       const scope = listened(sources, trigger.source, trigger.meta)
       const row = scope.listened ? scope.row : undefined
       const recorded = { source: trigger.source, scope: trigger.meta, ...row === undefined ? {} : { row }, ...allowed ? { sender: senderName(allowed) } : {} }
+      if (scope.listened && scope.verifiedActor) {
+        if (!trigger.addressed || trigger.actor.source !== trigger.source || scope.verifiedActor !== trigger.actor.id)
+          return { admissible: false, reason: 'not_a_member' }
+        return { admissible: true, strength: 'explicit', basis: { ...recorded, via: 'verifiedSource', addressed: trigger.addressed } }
+      }
       if (allowed && trigger.addressed) return { admissible: true, strength: 'explicit', basis: { ...recorded, via: 'addressed', addressed: trigger.addressed } }
       const cell = admissionCell(!!allowed, !!trigger.addressed)!
       // Unaddressed messages only use the admission table when the Source observes all messages in that scope.
@@ -223,6 +228,7 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       const { source } = basis
       const current = source && basis.scope ? listened(sources, source, basis.scope) : undefined
       if (current && !current.listened) return false
+      if (basis.via === 'verifiedSource') return current?.listened === true && source === mandate.actor.source && current.verifiedActor === mandate.actor.id
       const rulesOn = (rules: string[] | undefined) => (rules ?? []).every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id))
       // Explicit follow-ups remain valid; inferred follow-ups require auto mode and enabled matched rules.
       if (basis.via === 'followup') return mandate.strength === 'explicit' || (mode === 'auto' && rulesOn(basis.rules))

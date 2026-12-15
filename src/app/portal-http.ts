@@ -12,6 +12,8 @@ import type { FollowUpAuthorization } from './follow-up-authorization.ts'
 import type { PerformanceView, PerformanceWindow } from './performance-types.ts'
 import type { DeviceRegistry } from './devices/registry.ts'
 import { DeviceAccessPolicySchema } from './devices/types.ts'
+import type { VoiceGuests } from './voice-guests.ts'
+import type { OperatorDevicesView } from './portal-types.ts'
 
 export const PORTAL_ADMIN_PATH = '/orchestrator/registration'
 const field = z.object({ displayName: z.string().trim().min(1).max(100) }).strict()
@@ -24,8 +26,16 @@ const operatorPairInput = z.object({ code: z.string().trim().min(6).max(12), dis
 const outboundDeviceInput = z.object({ displayName: z.string().trim().min(1).max(80), url: z.string().trim().max(500).optional(),
   mdnsKey: z.string().trim().max(255).optional(), bearerToken: z.string().trim().max(500).optional(),
   access: DeviceAccessPolicySchema }).strict()
+const deviceSwitch = z.object({ enabled: z.boolean() }).strict()
+const voiceSwitches = z.object({ enabled: z.boolean().optional(), guests: z.boolean().optional(), groupWork: z.boolean().optional() }).strict()
+export interface DeviceAdministration {
+  registry: DeviceRegistry
+  status(): Pick<OperatorDevicesView, 'lanUrl' | 'lanEnabled' | 'voice'>
+  setLan(enabled: boolean): Promise<void>
+  setVoice(value: z.infer<typeof voiceSwitches>, device?: { id: string; enabled: boolean }): Promise<void>
+}
 const script = () => readFileSync(new URL('./lib/portal.js', import.meta.resolve('dsh-superagent/package.json')), 'utf8')
-function html(mode: 'admin' | 'tenant', id?: string, title = mode === 'admin' ? '成员与微信绑定' : '个人空间'): string {
+function html(mode: 'admin' | 'tenant' | 'guest', id?: string, title = mode === 'admin' ? '成员与微信绑定' : '个人空间'): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>CoNest · ${title}</title></head><body><div id="root"></div><script id="portal-boot" type="application/json">${JSON.stringify({ mode, id })}</script><script src="${mode === 'admin' ? PORTAL_ADMIN_PATH : ''}/assets/portal.js" defer></script></body></html>`
 }
 function respond(res: ServerResponse, status: number, body: unknown, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}): void {
@@ -48,19 +58,20 @@ export function registrationPage(res: ServerResponse, head = false, page?: 'perf
   const title = page === 'performance' ? '性能' : page === 'devices' ? '局域网设备' : undefined
   respond(res, 200, head ? '' : html('admin', undefined, title), 'text/html; charset=utf-8')
 }
-const cookieName = (id: string) => `conest_${id}`
-function cookie(req: IncomingMessage, id: string): string | undefined {
-  const matches = (req.headers.cookie ?? '').split(';').map(item => item.trim()).filter(item => item.startsWith(cookieName(id) + '='))
-  return matches.length === 1 ? matches[0]!.slice(cookieName(id).length + 1) : undefined
+const cookieName = (id: string, scope: 't' | 'g') => `conest_${scope === 'g' ? 'pickup_' : ''}${id}`
+function cookie(req: IncomingMessage, id: string, scope: 't' | 'g' = 't'): string | undefined {
+  const name = cookieName(id, scope)
+  const matches = (req.headers.cookie ?? '').split(';').map(item => item.trim()).filter(item => item.startsWith(name + '='))
+  return matches.length === 1 ? matches[0]!.slice(name.length + 1) : undefined
 }
-function cookieHeader(id: string, token: string, maxAge: number, secure: boolean): string {
-  return `${cookieName(id)}=${token}; Path=/t/${id}/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
+function cookieHeader(id: string, token: string, maxAge: number, secure: boolean, scope: 't' | 'g' = 't'): string {
+  return `${cookieName(id, scope)}=${token}; Path=/${scope}/${id}/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
 }
 
 /** Handle enrollment on a management route already admitted for the DSH owner. */
 export async function registrationHttp(req: IncomingMessage, res: ServerResponse, portal: Portal, origin: string | undefined,
   expectedOrigin: string, performance: (window: PerformanceWindow) => PerformanceView,
-  devices?: { registry: DeviceRegistry; lanUrl?: () => string | undefined }): Promise<void> {
+  devices?: DeviceAdministration): Promise<void> {
   try {
     const url = new URL(req.url ?? '/', 'http://localhost'), path = url.pathname.slice(PORTAL_ADMIN_PATH.length)
     if (req.headers.origin && req.headers.origin !== expectedOrigin)
@@ -83,8 +94,14 @@ export async function registrationHttp(req: IncomingMessage, res: ServerResponse
       if (!devices) throw new PortalError(503, '局域网设备模块未启用')
       const { registry } = devices
       if (pieces.length === 2 && method === 'GET') {
-        const lanUrl = devices.lanUrl?.()
-        respond(res, 200, { ...registry.operatorOverview(), ...(lanUrl ? { lanUrl } : {}) }); return
+        respond(res, 200, { ...registry.operatorOverview(), ...devices.status() }); return
+      }
+      if (pieces.length === 3 && pieces[2] === 'gateway' && method === 'POST') {
+        const { enabled } = deviceSwitch.parse(await body(req))
+        await devices.setLan(enabled); respond(res, 200, devices.status()); return
+      }
+      if (pieces.length === 3 && pieces[2] === 'voice' && method === 'POST') {
+        await devices.setVoice(voiceSwitches.parse(await body(req))); respond(res, 200, devices.status()); return
       }
       if (pieces.length === 3 && pieces[2] === 'pair' && method === 'POST') {
         const value = operatorPairInput.parse(await body(req))
@@ -99,6 +116,10 @@ export async function registrationHttp(req: IncomingMessage, res: ServerResponse
         registry.removeDevice({ kind: 'operator' }, deviceId); respond(res, 200, { ok: true }); return
       }
       if (pieces.length === 4 && method === 'POST') {
+        if (pieces[3] === 'room-voice') {
+          const { enabled } = deviceSwitch.parse(await body(req))
+          await devices.setVoice({}, { id: deviceId, enabled }); respond(res, 200, devices.status()); return
+        }
         if (pieces[3] === 'approve-tools') {
           respond(res, 200, { device: registry.approvePendingTools({ kind: 'operator' }, deviceId) }); return
         }
@@ -137,7 +158,7 @@ export class PortalServer {
   private server?: Server
   private publicOrigin?: string
   constructor(private readonly portal: Portal, private readonly config: NonNullable<Machine['portal']>, private readonly groupIdentity?: GroupIdentity,
-    private readonly followUpAuthorization?: FollowUpAuthorization, private readonly devices?: DeviceRegistry) {}
+    private readonly followUpAuthorization?: FollowUpAuthorization, private readonly devices?: DeviceRegistry, private readonly guests?: VoiceGuests) {}
   get origin(): string | undefined { return this.publicOrigin }
   async start(): Promise<void> {
     const { host, port, origin, certFile, keyFile } = this.config
@@ -162,6 +183,7 @@ export class PortalServer {
     if (req.headers.host !== new URL(origin).host) throw new PortalError(403, '访问地址不匹配')
     const url = new URL(req.url ?? '/', origin), parts = url.pathname.split('/').filter(Boolean)
     if (req.method === 'GET' && url.pathname === '/assets/portal.js') { respond(res, 200, script(), 'application/javascript; charset=utf-8'); return }
+    if (parts[0] === 'g' && this.guests) { await this.handleGuest(this.guests, req, res, parts, origin); return }
     if (parts[0] !== 't') throw new PortalError(404, '页面不存在')
     const id = idFrom(parts[1])
     if (req.method === 'GET' && parts.length === 2) { respond(res, 200, html('tenant', id), 'text/html; charset=utf-8'); return }
@@ -234,6 +256,24 @@ export class PortalServer {
     }
     if (method === 'POST' && parts.length === 6 && action === 'schedules' && parts[5] === 'cancel') {
       this.portal.cancelSchedule(id, idFrom(parts[4])); respond(res, 200, { ok: true }); return
+    }
+    throw new PortalError(404, '页面不存在')
+  }
+  private async handleGuest(guests: VoiceGuests, req: IncomingMessage, res: ServerResponse, parts: string[], origin: string): Promise<void> {
+    const id = idFrom(parts[1]), method = req.method
+    if (method === 'GET' && parts.length === 2) { respond(res, 200, html('guest', id, '语音工单取件'), 'text/html; charset=utf-8'); return }
+    if (req.headers['x-conest-request'] !== '1' || req.headers.origin && req.headers.origin !== origin) throw new PortalError(403, '请从取件页面发起操作')
+    if (parts[2] !== 'api' || parts.length !== 4) throw new PortalError(404, '页面不存在')
+    if (method === 'POST' && parts[3] === 'exchange') {
+      const { code } = z.object({ code: z.string().regex(/^[\w-]{43}$/) }).strict().parse(await body(req))
+      const access = guests.exchange(id, code)
+      respond(res, 200, { ok: true }, undefined, { 'set-cookie': cookieHeader(id, access.token, access.maxAge, origin.startsWith('https:'), 'g') }); return
+    }
+    const token = cookie(req, id, 'g')
+    if (method === 'GET' && parts[3] === 'state') { respond(res, 200, guests.view(id, token)); return }
+    if (method === 'POST' && parts[3] === 'answer') {
+      const value = z.object({ requestId: z.string().min(1).max(100), text: z.string().trim().min(1).max(8000) }).strict().parse(await body(req, 32768))
+      guests.answer(id, token, value.requestId, value.text); respond(res, 202, { queued: true }); return
     }
     throw new PortalError(404, '页面不存在')
   }

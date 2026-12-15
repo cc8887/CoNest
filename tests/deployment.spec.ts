@@ -47,7 +47,8 @@ describe('configuration schema', () => {
     expect({ ...read, promptMaxChars: read.promptMaxChars.get(), admissionContextMaxPages: read.admissionContextMaxPages.get(),
       admissionContextTimeoutMs: read.admissionContextTimeoutMs.get() })
       .toEqual({ stateDir: join(dir, 'state'), requireFollowUpApproval: false, promptMaxChars: 100000, admissionContextMaxPages: 10, admissionContextTimeoutMs: 15000,
-        portal: { host: '127.0.0.1', port: 3089, origin: '', certFile: '', keyFile: '' } })
+        portal: { host: '127.0.0.1', port: 3089, origin: '', certFile: '', keyFile: '' },
+        lan: { host: '0.0.0.0', port: 18765, initiallyEnabled: false, advertise: true, serviceName: '', certFile: '', keyFile: '' } })
     expect(machineOf(Config(minimal({ requireFollowUpApproval: true }))).requireFollowUpApproval).toBe(true)
     expect(() => Config(minimal({ stateDir: 'relative/dir' }))).toThrow()
     expect(() => Config(minimal({ stateDir: '~/dir' }))).toThrow()

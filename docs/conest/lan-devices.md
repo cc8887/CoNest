@@ -22,7 +22,9 @@
 
 ### 2.1 mDNS 广播约定
 
-当部署配置开启 `lanEnabled: true` 时（默认关闭，关闭时不监听任何局域网端口、不开启 UDP 5353 套接字），`LanGatewayServer` 发布 `_conest._tcp.local.`：
+`lanEnabled` 决定首次启动时是否启用网关，默认关闭。后台「局域网设备」可以在线启停网关并保存选择。网关开启时，`LanGatewayServer` 发布 `_conest._tcp.local.`。
+
+同一个后台页面可单独启停语音，以及为配对终端开启现场多人模式。多人语音、访客取件和 N100 部署见 [现场多人语音与 GPT-Live](gpt-live-implementation-plan.md)。
 
 - **TXT 元数据**（仅包含公开非敏感路由参数，严禁放入凭证或成员标识）：
   - `v=1`：协议版本

@@ -8,4 +8,6 @@ export interface PersonalTask { id: string; title: string; stage: string; create
   turnElapsedMs?: number; question?: string; ended?: string; canRetry: boolean; canStop: boolean }
 export interface PersonalView { member: PersonalSpace; tasks: PersonalTask[]; schedules: ScheduleView[]; total: number; nextOffset: number | null }
 export interface RegistrationView { members: PersonalSpace[]; portalOrigin?: string }
-export interface OperatorDevicesView { serverId: string; lanUrl?: string; devices: LanDeviceView[]; discovered: DiscoveredApplianceView[] }
+export interface OperatorDevicesView { serverId: string; lanUrl?: string; lanEnabled?: boolean; voice?: {
+  enabled: boolean; guests: boolean; groupWork: boolean; devices: string[]; status?: string
+}; devices: LanDeviceView[]; discovered: DiscoveredApplianceView[] }

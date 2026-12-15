@@ -8,6 +8,8 @@
 
 ## CoNest 局域网自动发现、6 位配对码、多轮语音与端侧 MCP 工具
 
+在 CoNest 后台将已配对的终端设为现场多人语音后，终端显示临时说话人编号。访客发单后点击「扫码取件」查看本单二维码。后台关闭语音时，终端暂停录音并清空语音播放队列，设备连接继续承载 MCP。 [N100 启用步骤](../docs/conest/gpt-live-implementation-plan.md)
+
 当同一局域网内的 CoNest 服务端开启 `lanEnabled: true` 时，服务端会广播 `_conest._tcp.local.`（默认监听 `:18765/lan/ws`）：
 
 1. **零配置发现与 `wss://` 指纹校验 (`LanLocator` + `PinnedTls`)**：客户端使用 Android 原生 `NsdManager` 在发起连接或断线重连时临时申请 3 秒 `MulticastLock`，自动发现局域网中的 CoNest 服务并在路由器 DHCP 换 IP 后按 `sid` 自动找回新地址。当服务端启用局域网自签 TLS（mDNS TXT `tls=1` 且携带 32 位证书 DER SHA-256 指纹前缀 `fp`）时，客户端按指纹固定校验服务端证书，无需在手机上手动安装自签根证书。

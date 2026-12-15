@@ -13,6 +13,8 @@ export interface OutboxHost {
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'>
   readonly commands: Commands
   allowed?(message: OutboundMessage): boolean
+  /** A persisted reply exposed through an authenticated local conversation page. */
+  local?(message: OutboundMessage): boolean
   readonly performance?: {
     label(message: OutboundMessage): PerformanceLabel
     record: PerformanceMetrics['record']
@@ -64,6 +66,7 @@ export class Outbox implements OutboxPort {
     const { store, sources, commands } = this.host
     const receipt = store.receipts.get(id)
     if (receipt?.status !== 'pending') return
+    if (this.host.local?.(receipt)) { this.settle(receipt, 'sent'); return }
     if (this.host.allowed?.(receipt) === false) { this.settle(receipt, 'channelIgnored'); return }
     if (!sources.instance(receipt.channel.source)?.enabled) throw new Later('The Source is off or not installed')
     // Hold later messages for the same ticket and conversation behind an earlier pending message until it exceeds the failure threshold.

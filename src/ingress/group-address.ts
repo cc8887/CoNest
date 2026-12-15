@@ -32,13 +32,18 @@ interface GroupRouting {
 const normalize = (text: string): string => text.normalize('NFKC').toLowerCase()
 const vocative = /^(?:\s*[,、:!?]|\s+(?:please\b|can you\b|could you\b|would you\b)|\s*(?:请|帮我|能否|可以))/u
 
+/** Find a configured name used to call the agent at the start of a message. */
+export function leadingCall(text: string, names: readonly string[], allowNameOnly = false): boolean {
+  const start = normalize(text).trimStart().replace(/^@\s*/, '')
+  return names.some(name => {
+    const alias = normalize(name).trim(), rest = start.slice(alias.length)
+    return !!alias && start.startsWith(alias) && (vocative.test(rest) || allowNameOnly && /^[\s。]*$/u.test(rest))
+  })
+}
+
 /** Recognize a leading form of address while leaving incidental names to the classifier. */
 function calledBots(text: string, bots: readonly GroupBot[]): GroupBot[] {
-  const start = normalize(text).trimStart().replace(/^@\s*/, '')
-  return bots.filter(bot => bot.names.some(name => {
-    const alias = normalize(name).trim()
-    return alias && start.startsWith(alias) && vocative.test(start.slice(alias.length))
-  }))
+  return bots.filter(bot => leadingCall(text, bot.names))
 }
 
 export async function groupAddress(message: GroupMessage, routing: GroupRouting): Promise<GroupAddress | undefined> {

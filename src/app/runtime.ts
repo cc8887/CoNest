@@ -55,7 +55,7 @@ import { feishuTriggerId } from '../sources/feishu-trigger.ts'
 import { feishuGroupMessagesPresent } from '../sources/feishu-read.ts'
 import { GroupCollaboration } from './group-collaboration.ts'
 import { groupCollaborationModel } from './group-collaboration-model.ts'
-import { Portal } from './portal.ts'
+import { Portal, PortalError } from './portal.ts'
 import { PortalServer } from './portal-http.ts'
 import { FollowUpAuthorization } from './follow-up-authorization.ts'
 import type { WeixinClient } from '../sources/weixin-api.ts'
@@ -68,7 +68,10 @@ import { BonjourLanDiscovery, type LanDiscovery } from '../infra/lan-discovery.t
 import { DeviceRegistry } from './devices/registry.ts'
 import type { HttpMcpDriver } from './devices/http-mcp-driver.ts'
 import { LanGatewayServer } from './devices/ws-gateway.ts'
-import { VoiceSurface, type VoiceConfig, type VoiceSpeechProvider } from '../sources/voice.ts'
+import { VoiceConfigSchema, VoiceSurface, type VoiceConfig, type VoiceSpeechProvider } from '../sources/voice.ts'
+import { VoiceGuests } from './voice-guests.ts'
+import { sherpaAnalysis, type VoiceAnalyzerFactory } from '../sources/voice/analysis.ts'
+import { configuredLiveKey, liveModel } from '../sources/voice/live.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
@@ -98,13 +101,15 @@ export class Runtime extends Service implements SourceHost {
   readonly ready: Promise<void>
   private readonly board = new HealthBoard()
   private readonly runtimeHealth = this.board.claim('runtime', { state: 'starting', detail: '' })
+  private readonly lanHealth = this.board.claim('lan', { state: 'paused', detail: 'LAN gateway is off' })
   readonly masterId: string
   readonly members: Members
   readonly portal: Portal
   readonly devices: DeviceRegistry
   readonly lanDiscovery?: LanDiscovery
   readonly lanGateway?: LanGatewayServer
-  readonly voiceSurface?: VoiceSurface
+  readonly voiceSurface: VoiceSurface
+  private readonly voiceGuests: VoiceGuests
   readonly followUpAuthorization: FollowUpAuthorization
   readonly portalServer?: PortalServer
   private readonly sourceLinks = new TextCache(200_000)
@@ -113,6 +118,7 @@ export class Runtime extends Service implements SourceHost {
   private releaseLock?: () => Promise<void>
   private closingFlag = false
   private stopping?: Promise<void>
+  private lanChange = Promise.resolve()
   private readonly sourceDeps: SourceContextDeps
   private readonly qqRunning?: Promise<void>
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
@@ -121,7 +127,8 @@ export class Runtime extends Service implements SourceHost {
   constructor(ctx: Context, readonly machine: Machine, restart: () => void, adapters: {
     weixin?: WeixinClient; bindingPollMs?: number; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory
     privateTurnTiming?: PrivateTurnTiming; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver
-    voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number
+    voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number; voiceAnalyzer?: VoiceAnalyzerFactory
+    voiceLiveEndpoint?: string; voiceLiveKey?: () => string | undefined
   } = {}) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -182,7 +189,7 @@ export class Runtime extends Service implements SourceHost {
           : mainTools({ ...this.toolHost, resources: { ...resources, masterId: agent.id } }, agent, members.isRouter(agent.id)) })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
-        sourceHost: this, setup, members, requestPass: () => { this.passes.request() } })
+        sourceHost: this, setup, members, voiceChanged: () => this.refreshVoice(), requestPass: () => { this.passes.request() } })
       this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         allowed: ticket => members.allowed(workerSessionId(ticket.id)),
@@ -203,7 +210,8 @@ export class Runtime extends Service implements SourceHost {
           return { role: worker ? 'worker' : 'foreground', model: actual || 'unknown' }
         },
         record: (label, samples, at) => performance.record(label, samples, at),
-      }, allowed: message => {
+      }, local: message => this.voiceGuests.localDelivery(message), allowed: message => {
+        if (message.channel.source === 'voice') return this.voiceSurface.canDeliver(message.channel.address)
         if (message.groupDelivery) return this.groupCollaboration.allowed(message)
         const request = message.channel.address.scheduleRequest
         if (!request || message.channel.source !== 'feishu') return true
@@ -215,6 +223,14 @@ export class Runtime extends Service implements SourceHost {
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
         outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
+          if (event.type === 'ticket.created') {
+            const ticket = store.tickets.get(event.data.ticketId)
+            const accepted = ticket && this.voiceGuests.accepted(ticket)
+            if (accepted) store.afterCommit(() => {
+              this.voiceSurface.accepted(accepted.deviceId, accepted.requestId)
+              performance.record({ role: 'foreground', model: liveModel }, [{ metric: 'voice_acceptance', elapsed: Date.now() - Date.parse(accepted.receivedAt) }])
+            })
+          }
           // Notify the main Session only about domain events it did not initiate itself.
           const notice = this.quiet ? undefined : eventNotice(event, id => store.tickets.get(id))
           if (notice) sessions.notify(...notice)
@@ -231,6 +247,7 @@ export class Runtime extends Service implements SourceHost {
             for (const message of pullEndNotices(ended, request, setup.deployment.repository)) outbox.send(message)
           }
         } })
+      const guests = this.voiceGuests = new VoiceGuests(store, members, engine, () => this.passes.request())
       const collaboration = this.groupCollaboration = new GroupCollaboration({ store, engine, settings: () => store.settings(),
         paused: () => this.paused(), lifetime: this.lifetime, send: message => outbox.send(message),
         verify: (messages, signal) => feishuGroupMessagesPresent(commands.withSignal(signal), messages[0]!.conversation, messages.map(message => message.messageId)),
@@ -326,24 +343,34 @@ export class Runtime extends Service implements SourceHost {
         receive: trigger => passes.receive(trigger), requestPass: () => passes.request() }, adapters.weixin, { pollMs: adapters.bindingPollMs })
       if (machine.portal) {
         this.disposers.push(sources.register(personalKind(id => !!WeixinConfigSchema.parse(store.settings().sources.weixin?.config ?? {}).members?.some(member => member.id === id && member.status === 'active'))))
-        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices)
+        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests)
       }
+      const voice = this.voiceSurface = new VoiceSurface({
+        store, members, devices, guests, speech: adapters.voiceSpeech, lifetime: this.lifetime,
+        enabled: () => sources.instance('voice')?.enabled === true,
+        personalEnabled: () => store.settings().sources.personal?.enabled === true && sources.instance('personal')?.enabled === true,
+        config: () => sources.instance<VoiceConfig>('voice')?.config ?? VoiceConfigSchema.parse({}),
+        analyze: adapters.voiceAnalyzer ?? sherpaAnalysis(process.env.CONEST_VOICE_MODELS),
+        liveEndpoint: adapters.voiceLiveEndpoint,
+        liveKey: adapters.voiceLiveKey ?? configuredLiveKey,
+        persona: () => {
+          const { revision, config } = prompts.current()
+          return { revision, text: config.persona ?? '' }
+        },
+        portalOrigin: () => {
+          const origin = this.portalServer?.origin
+          return adapters.voiceLiveEndpoint || origin?.startsWith('https:') ? origin : undefined
+        },
+        get health() { return sources.healthEntries(['voice']).get('voice')! },
+        measure: (metric, elapsed) => performance.record({ role: 'foreground', model: liveModel }, [{ metric, elapsed }]),
+        receive: trigger => passes.receive(trigger), frameIntervalMs: adapters.voiceFrameIntervalMs,
+      })
+      this.disposers.push(sources.register(voice.kind))
+      voice.status(false)
       if (machine.lan) {
-        const voice = this.voiceSurface = new VoiceSurface({
-          store,
-          members,
-          devices,
-          speech: adapters.voiceSpeech,
-          lifetime: this.lifetime,
-          personalEnabled: () => store.settings().sources.personal?.enabled === true && sources.instance('personal')?.enabled === true,
-          config: () => sources.instance<VoiceConfig>('voice')?.config ?? { vadRmsThreshold: 450, vadSilenceMs: 700, maxUtteranceMs: 15000 },
-          receive: trigger => passes.receive(trigger),
-          frameIntervalMs: adapters.voiceFrameIntervalMs,
-        })
-        this.disposers.push(sources.register(voice.kind))
         this.lanGateway = new LanGatewayServer(devices, machine.lan, {
           discovery: lanDiscovery,
-          health: board.claim('lan', { state: 'starting', detail: '' }),
+          health: this.lanHealth,
         })
         this.disposers.push(this.lanGateway.subscribeVoice(voice.attachSession))
       }
@@ -393,6 +420,7 @@ export class Runtime extends Service implements SourceHost {
   checkSetup(): void { this.setup.check() }
   receive(trigger: Trigger): ReceiveResult {
     // Smart groups take input only through their authenticated Source context.
+    if (trigger.source === 'voice') return 'filtered'
     if (trigger.source === 'feishu' && trigger.meta.direct === false && feishuSettings(this.sources).chats
       .some(chat => chat.listen === 'smart' && chat.chatId === trigger.meta.chatId)) return 'filtered'
     return this.passes.receive(trigger)
@@ -401,16 +429,43 @@ export class Runtime extends Service implements SourceHost {
   pump(): Promise<void> { return this.passes.pump() }
   sendReplies(): Promise<void> { return this.outbox.sent() }
   private closing(): boolean { return this.closingFlag }
+  private refreshVoice(): void {
+    this.voiceSurface.status(!!this.lanGateway?.url)
+    this.lanGateway?.refreshVoice()
+  }
+  private lanEnabled(): boolean { return !!this.machine.lan && (this.store.get(KV.devices.enabled) ?? this.machine.lan.initiallyEnabled ?? true) }
+
+  private applyLan(): Promise<void> {
+    const gateway = this.lanGateway
+    if (!gateway) return Promise.resolve()
+    return this.lanChange = this.lanChange.then(async () => {
+      if (this.closing() || !this.lanEnabled()) {
+        this.devices.stopDiscovery()
+        await gateway.stop()
+        this.lanHealth.set({ state: 'paused', detail: 'LAN gateway is off' })
+      } else if (!gateway.url) {
+        this.lanHealth.set({ state: 'starting', detail: 'Starting LAN gateway' })
+        try { this.devices.watchDiscovery(); await gateway.start() }
+        catch {
+          this.devices.stopDiscovery()
+          await gateway.stop()
+          this.lanHealth.set({ state: 'error', detail: 'LAN gateway could not start. Check its listen address, port and TLS files.' })
+        }
+      }
+      this.refreshVoice()
+    })
+  }
   /** Hold evaluation, dispatch, and outbound delivery while paused or awaiting setup; sources still record incoming triggers. */
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
   private async initialize(): Promise<void> {
     // Install the product landing route before yielding, so browser handoff cannot fall through to the DSH index.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()), this.performance.startRetention())
+    const lan = this.applyLan()
     await this.portalServer?.start()
-    await this.lanGateway?.start()
     this.portal.resume()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
+      await lan
       return
     }
     this.sessions.install()
@@ -424,6 +479,7 @@ export class Runtime extends Service implements SourceHost {
     this.passes.start()
     this.effects.start()
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
+    await lan
   }
   private httpHost(): HttpHost {
     const runtime = this
@@ -431,7 +487,27 @@ export class Runtime extends Service implements SourceHost {
     return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks,
       get ready() { return runtime.ready },
       registration: { portal: this.portal, origin: () => this.portalServer?.origin, performance: window => this.performance.view(window),
-        devices: { registry: this.devices, lanUrl: () => this.lanGateway?.url } },
+        devices: { registry: this.devices, status: () => {
+          const voice = sources.instance<VoiceConfig>('voice')!
+          return { lanUrl: this.lanGateway?.url, lanEnabled: this.lanGateway ? this.lanEnabled() : undefined,
+            voice: { enabled: voice.enabled, guests: voice.config.guests, groupWork: voice.config.groupWork,
+              devices: voice.config.liveDevices.map(device => device.deviceId), status: this.health.voice?.detail } }
+        }, setLan: async enabled => {
+          if (!this.lanGateway) throw new PortalError(409, '此部署没有局域网网关配置')
+          store.set(KV.devices.enabled, enabled)
+          await this.applyLan()
+          if (enabled && this.lanEnabled() && !this.lanGateway.url) throw new PortalError(503, '网关启动失败，请检查监听端口与 TLS 配置')
+        }, setVoice: async (value, device) => {
+          const current = sources.instance<VoiceConfig>('voice')!
+          const { enabled = current.enabled, ...config } = value
+          let liveDevices = current.config.liveDevices
+          if (device) {
+            if (device.enabled && !this.devices.hasVoiceSurface(device.id)) throw new PortalError(404, '语音终端不存在或未启用')
+            liveDevices = liveDevices.filter(entry => entry.deviceId !== device.id)
+            if (device.enabled) liveDevices.push({ deviceId: device.id })
+          }
+          await settings.save('source:voice', { enabled, config: { ...current.config, ...config, liveDevices } }, store.blockRevision('source:voice'), 'panel')
+        } } },
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
@@ -442,8 +518,9 @@ export class Runtime extends Service implements SourceHost {
   private async shutdown(): Promise<void> {
     this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
     try {
+      this.lanGateway?.refreshVoice()
       this.assessor.stop()
-      await Promise.allSettled([this.portal.stop(), this.portalServer?.stop(), this.lanGateway?.stop(), this.qqRunning])
+      await Promise.allSettled([this.portal.stop(), this.portalServer?.stop(), this.applyLan(), this.qqRunning])
       this.devices.close()
       await this.lanDiscovery?.close().catch(() => undefined)
       const ids = [this.masterId, ...this.members.routers(), ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))]

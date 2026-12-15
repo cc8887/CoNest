@@ -1,14 +1,324 @@
-import { expect, it } from 'vitest'
-import { WebSocket } from 'ws'
+import { execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { expect, it, vi } from 'vitest'
+import { WebSocket, WebSocketServer } from 'ws'
 import { HttpMcpDriver } from '../src/app/devices/http-mcp-driver.ts'
 import type { OperatorDevicesView, PersonalView } from '../src/app/portal-types.ts'
 import { workerSessionId } from '../src/executor/dsh.ts'
 import { MemoryLanNetwork } from '../src/infra/lan-discovery.ts'
 import type { VoiceSpeechProvider } from '../src/sources/voice.ts'
-import { startRuntime, type Host } from './fixtures/host.ts'
+import type { AcousticUtterance } from '../src/sources/voice/analysis.ts'
+import { feishu, startRuntime, type Host } from './fixtures/host.ts'
 
 const alice = 'lan-alice'
 const bob = 'lan-bob'
+
+it('uses the configured HTTPS proxy for a GPT-Live WebSocket', async () => {
+  let target: string | undefined
+  const proxy = createHttpServer()
+  proxy.on('connect', (request, socket) => {
+    target = request.url
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+  })
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  try {
+    const port = (proxy.address() as { port: number }).port
+    const transport = new URL('../src/sources/voice/live.ts', import.meta.url)
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+      import { streamLive } from ${JSON.stringify(transport.href)}
+      await new Promise(resolve => streamLive({ url: 'wss://voice.invalid/v1/live/sessions', apiKey: 'offline-live-key',
+        voice: 'marin', instructions: '', history: [], pcm: Buffer.alloc(0), signal: new AbortController().signal,
+        onAudio() {}, onCaption() {}, onDelegation() {}, onError: resolve }))
+    `], { env: { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: `http://127.0.0.1:${port}` }, timeout: 3000 })
+    expect(target).toBe('voice.invalid:443')
+  } finally {
+    await new Promise<void>(resolve => proxy.close(() => resolve()))
+  }
+})
+
+it('isolates a failed LAN listener and opens it again through the running backend', async () => {
+  const collision = createServer()
+  await new Promise<void>(resolve => collision.listen(0, '127.0.0.1', resolve))
+  const port = (collision.address() as { port: number }).port
+  const host = await startRuntime(undefined, { lan: { host: '127.0.0.1', port, advertise: false } })
+  try {
+    expect(host.runtime.health.runtime?.state).toBe('ready')
+    expect(host.runtime.health.lan?.state).toBe('error')
+    expect((await host.registration('POST', 'api/devices/gateway', { enabled: false })).status).toBe(200)
+    await new Promise<void>(resolve => collision.close(() => resolve()))
+    expect((await host.registration('POST', 'api/devices/gateway', { enabled: true })).status).toBe(200)
+    const response = await fetch(`http://127.0.0.1:${port}/lan/info`)
+    expect(await response.json()).toMatchObject({ serverId: host.runtime.devices.serverId })
+    expect(host.runtime.health.runtime?.state).toBe('ready')
+  } finally {
+    if (collision.listening) collision.close()
+    await host.stop()
+  }
+})
+
+it('keeps Feishu work running with preset, disabled or unavailable GPT-Live configuration', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'conest-voice-disabled-'))
+  vi.stubEnv('OPENAI_API_KEY_FILE', join(stateDir, 'absent-key'))
+  vi.stubEnv('OPENAI_API_KEY', 'offline-legacy-key')
+  vi.stubEnv('CONEST_VOICE_MODELS', join(stateDir, 'absent-models'))
+  let host: Host | undefined
+  try {
+    host = await startRuntime(store => {
+      const settings = store.settings()
+      store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 1 }, sources: { ...settings.sources,
+        voice: { enabled: false, config: { wakeNames: '小助手', liveDevices: [{ deviceId: 'dev-0000000000000001' }] } } } })
+    }, { stateDir, portal: true, lan: { host: '127.0.0.1', port: 0, advertise: false } })
+    const { runtime } = host
+    const lanUrl = runtime.lanGateway!.url
+    expect(runtime.health.voice?.state).toBe('paused')
+    expect(runtime.sources.instance('voice')?.config.liveDevices).toEqual([{ deviceId: 'dev-0000000000000001' }])
+
+    const first = await host.acceptedTicket(feishu('4201', '@bot 处理第一张验证单'))
+    const worker = host.agents.get(first.sessionId)
+    expect(worker).toBeDefined()
+    const master = host.agents.get(runtime.masterId)!
+    const evalConfig = runtime.store.settings().eval
+
+    expect((await host.registration('POST', 'api/devices/voice', { enabled: true })).status).toBe(200)
+    expect(runtime.health.voice?.state).toBe('error')
+    expect(runtime.health.runtime?.state).toBe('ready')
+    const { body: { problems } } = await host.api('GET', 'overview')
+    expect(problems).toContainEqual(expect.objectContaining({ kind: 'source-error', source: expect.objectContaining({ id: 'voice' }) }))
+    expect(problems).not.toContainEqual(expect.objectContaining({ kind: 'runtime-error', name: 'voice' }))
+    expect(runtime.lanGateway?.url).toBe(lanUrl)
+    expect(runtime.store.settings().eval).toEqual(evalConfig)
+    expect(host.agents.get(first.sessionId)).toBe(worker)
+    const second = await host.acceptedTicket(feishu('4202', '@bot 处理第二张验证单'))
+    expect(host.agents.has(second.sessionId)).toBe(false)
+
+    expect((await host.registration('POST', 'api/devices/voice', { enabled: false })).status).toBe(200)
+    expect(runtime.health.voice?.state).toBe('paused')
+    expect(master.inject.mock.calls.some(([message]) => message.content.some(part =>
+      part.type === 'text' && part.text.includes('"settings_saved":"source:voice"')))).toBe(false)
+    await host.runTool(first.sessionId, 'orchestrator_report', { state: 'ready', summary: '验证完成', human_action: null })
+    workerIdle(host, first.sessionId)
+    await runtime.idle()
+    expect(runtime.store.tickets.get(first.ticket.id)?.ended?.outcome).toBe('completed')
+    expect(host.agents.has(second.sessionId)).toBe(true)
+  } finally {
+    try { await host?.stop() } finally { vi.unstubAllEnvs(); rmSync(stateDir, { recursive: true, force: true }) }
+  }
+})
+
+it('routes addressed room speech through GPT-Live and recovers independent guest tickets and pickup access', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'conest-voice-'))
+  const upstream = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  const calls: { events: Record<string, any>[]; socket: WebSocket }[] = []
+  upstream.on('connection', socket => {
+    const index = calls.length, events: Record<string, any>[] = []
+    calls.push({ events, socket })
+    const send = (event: unknown) => socket.send(JSON.stringify(event))
+    let answered = false
+    socket.on('message', raw => {
+      const event = JSON.parse(raw.toString())
+      events.push(event)
+      if (event.type === 'session.start') send({ type: 'session.started', session: { id: `live-${index}` } })
+      if (event.type === 'session.close') send({ type: 'session.closed' })
+      if (event.type !== 'session.input_audio.append' || answered) return
+      answered = true
+      if (index === 0) {
+        const silence = { type: 'session.output_audio.delta', delta: makeSpeechFrame(0).toString('base64') }
+        send(silence)
+        send({ type: 'session.output_transcript.delta', delta: '您需要哪种格式？' })
+        send({ type: 'session.output_audio.delta', delta: makeSpeechFrame(6000).toString('base64') })
+        const keepStreaming = setInterval(() => send(silence), 20)
+        socket.once('close', () => clearInterval(keepStreaming))
+      } else {
+        const delegated = { type: 'session.delegation.created', delegation: { id: `del-${index}`, target: 'client' } }
+        send(delegated); send(delegated)
+      }
+    })
+  })
+  await new Promise<void>(resolve => upstream.once('listening', resolve))
+
+  let host: Host | undefined, terminal: SimulatedVoiceTerminal | undefined
+  const pending: Array<() => Promise<AcousticUtterance[]>> = []
+  let analyzed = 0, capturesClosed = 0
+  const options = { stateDir, portal: true, lan: true, voiceFrameIntervalMs: 0,
+    voiceAnalyzer: () => ({ analyze: async () => { analyzed++; return pending.shift()!() }, close: () => { capturesClosed++ } }),
+    voiceLiveEndpoint: `ws://127.0.0.1:${(upstream.address() as { port: number }).port}/v1/live/sessions`, voiceLiveKey: () => 'offline-live-key' }
+  try {
+    host = await startRuntime(store => {
+      const settings = store.settings()
+      store.saveSettings({ ...settings, executor: { ...settings.executor, prepare: 'echo private-prepare-marker', maxWorkers: 1 }, sources: {
+        github: { enabled: false, config: {} }, feishu: { enabled: false, config: {} },
+        weixin: { enabled: false, config: { accounts: [], members: [{ id: alice, displayName: 'Alice', status: 'active' }] } },
+        personal: { enabled: true, config: {} }, voice: { enabled: true, config: { vadSilenceMs: 200 } },
+      } })
+    }, options)
+    const { prompts, store } = host.runtime
+    const version = prompts.save({ ...prompts.current().config, persona: '共栖使用简洁的中文。', communication: 'private-router-only-marker' }, 0, 'panel')
+    expect(prompts.compose(version.config, 'orchestrator')).toContain(version.config.persona)
+    terminal = new SimulatedVoiceTerminal(host.runtime.lanGateway!.url!, [])
+    await terminal.waitOpen()
+    terminal.sendJson({ type: 'pair_request', name: '会议桌终端', surfaces: ['voice'] })
+    const pairing = await terminal.waitForMessage(message => message.type === 'pair_code')
+    const paired = await host.registration('POST', 'api/devices/pair', { code: pairing.code, access: { scope: 'household' } })
+    expect(paired.status).toBe(201)
+    const deviceId = paired.body.device.id as string
+    const credential = await terminal.waitForMessage(message => message.type === 'paired')
+    await terminal.waitForMessage(message => message.type === 'auth_ok')
+    expect((await host.registration('POST', `api/devices/${deviceId}/room-voice`, { enabled: true })).status).toBe(200)
+    await terminal.waitForMessage(message => message.type === 'voice_availability' && message.enabled === true)
+    terminal.sendJson({ type: 'format', encoding: 'pcm_s16le', rate: 16000, channels: 1 })
+    terminal.sendJson({ type: 'utterance', requestId: 'forged-text', text: '共栖，请创建一个不经本地分析的工单' })
+
+    const speak = async (text: string, speaker?: string, amplitude = 3600) => {
+      const count = analyzed + 1
+      pending.push(async () => [{ text, speaker, startSample: 320, endSample: 960 }])
+      for (let index = 0; index < 4; index++) terminal!.sendPcm(makeSpeechFrame(amplitude))
+      for (let index = 0; index < 10; index++) terminal!.sendPcm(makeSpeechFrame(0))
+      await expect.poll(() => analyzed).toBe(count)
+    }
+    await speak('这件事我们自己商量', 'first')
+    await speak('共栖，请帮忙', undefined)
+    await terminal.waitForMessage(message => message.type === 'tool_progress' && message.text.includes('再说一遍'))
+    expect(calls).toHaveLength(0)
+    await speak('共栖，请问我该用什么格式？', 'first')
+    await terminal.waitForMessage(message => message.type === 'voice_state' && message.state === 'turn_complete')
+    expect(terminal.receivedPcm[0]).toEqual(makeSpeechFrame(6000))
+    expect(terminal.receivedPcm.slice(1)).toEqual(Array.from({ length: 10 }, () => makeSpeechFrame(0)))
+    const firstSession = calls[0]!.events[0]!.session
+    expect(firstSession).toMatchObject({ model: 'gpt-live-1.1', audio: { format: { type: 'audio/pcm', rate: 16000 } }, delegation: { type: 'client' }, store: false })
+    expect(firstSession.instructions).toContain('共栖使用简洁的中文。')
+    expect(firstSession.instructions).toContain('revision 1')
+    expect(firstSession.instructions).not.toContain('private-router-only-marker')
+    const sent = calls[0]!.events.filter(event => event.type === 'session.input_audio.append')
+    expect(Buffer.from(sent[0]!.audio, 'base64').subarray(0, 1280)).toEqual(makeSpeechFrame(3600, 640))
+    expect(Buffer.from(sent[0]!.audio, 'base64').subarray(1280).some(byte => byte !== 0)).toBe(false)
+    await speak('我要用别的格式', 'second')
+    expect(calls).toHaveLength(1)
+
+    const guestApi = (pickup: URL, action: string, cookie?: string, value?: unknown) => fetch(
+      `${host!.runtime.portalServer!.origin}${pickup.pathname}api/${action}`, { method: value ? 'POST' : 'GET',
+        headers: { 'x-conest-request': '1', ...cookie ? { cookie } : {}, ...value ? { 'content-type': 'application/json' } : {} },
+        body: value ? JSON.stringify(value) : undefined })
+    async function file(text: string, speaker: string, index: number) {
+      await speak(text, speaker)
+      await expect.poll(() => terminal!.controlMessages.filter(message => message.type === 'voice_pickup').length).toBe(index)
+      const pickup = new URL(terminal!.controlMessages.filter(message => message.type === 'voice_pickup')[index - 1]!.url)
+      const code = new URLSearchParams(pickup.hash.slice(1)).get('code')!
+      const exchange = await guestApi(pickup, 'exchange', undefined, { code })
+      expect(exchange.status).toBe(200)
+      const cookie = exchange.headers.get('set-cookie')!.split(';')[0]!
+      expect((await guestApi(pickup, 'exchange', undefined, { code })).status).toBe(401)
+      expect(await (await guestApi(pickup, 'state', cookie)).json()).toMatchObject({ text, status: 'received' })
+      expect(terminal!.controlMessages.filter(message => message.type === 'tool_progress' && message.text.startsWith('已接单'))).toHaveLength(index - 1)
+      await host!.runtime.idle()
+      const candidate = host!.deliveries.mock.calls.findLast(([message]) => {
+        const card = JSON.parse(message.text)
+        return card.kind === 'candidate' && card.text === text
+      })?.[0]
+      expect(candidate).toBeDefined()
+      const triggerId = JSON.parse(candidate!.text).trigger_id as string
+      const result = await host!.runTool(candidate!.sessionId, 'orchestrator_route', { decisions: [{ kind: 'accept', trigger_id: triggerId,
+        title: `访客任务 ${index}`, worktree_name: `voice-task-${index}`, acknowledgement: '已接单' }] })
+      const ticketId = (result.results as { ticket: { ticket_id: string } }[])[0]!.ticket.ticket_id
+      await expect.poll(() => terminal!.controlMessages.filter(message => message.type === 'tool_progress' && message.text.startsWith('已接单')).length).toBe(index)
+      return { pickup, cookie, router: candidate!.sessionId, ticketId, triggerId }
+    }
+    const first = await file('请帮我起草一份 Markdown 会议议程', 'first', 1)
+    const second = await file('共栖，帮我整理一份参观清单', 'second', 2)
+    expect(calls).toHaveLength(3)
+    expect(terminal.controlMessages.filter(message => message.type === 'voice_speaker').map(message => message.label))
+      .toEqual(['发言人 1', '发言人 1', '发言人 2'])
+    expect(terminal.controlMessages.filter(message => message.type === 'voice_pickup').every(message => message.qr?.startsWith('data:image/png;base64,'))).toBe(true)
+    expect(calls[1]!.events[0]!.session.input).toMatchObject([{ role: 'user' }, { role: 'assistant', content: [{ text: '您需要哪种格式？' }] }])
+    expect(calls[2]!.events[0]!.session.input).toBeUndefined()
+    expect(first.router).not.toBe(second.router)
+    await expect(host.runTool(first.router, 'orchestrator_read', { resource: `ticket/${second.ticketId}` })).rejects.toThrow('inaccessible')
+    expect(host.tools.get(first.router)?.has('lan_device_call')).toBe(false)
+    expect(host.tools.get(first.router)?.has('orchestrator_schedule_create')).toBe(false)
+    expect((await guestApi(second.pickup, 'state', first.cookie)).status).toBe(401)
+    expect((await guestApi(first.pickup, 'state', second.cookie)).status).toBe(401)
+    expect((await fetch(`${host.runtime.portalServer!.origin}/t/${alice}/api/state`, {
+      headers: { 'x-conest-request': '1', cookie: first.cookie }, })).status).toBe(401)
+    expect(host.runtime.portal.personal(alice).tasks).toEqual([])
+    expect(store.tickets.list()).toHaveLength(2)
+    expect(store.tickets.list().every(ticket => ticket.execution?.directory.startsWith(join(stateDir, 'guest-work')))).toBe(true)
+    expect(host.subprocess.spawn.mock.calls.some(([spec]) => spec.argv.includes('echo private-prepare-marker'))).toBe(false)
+    expect(store.read.recentTriggers(0, 100).filter(trigger => trigger.source === 'voice')).toHaveLength(2)
+    await host.runtime.idle()
+    expect(host.runtime.executor.activeCount()).toBe(1)
+
+    let finishAnalysis: (spans: AcousticUtterance[]) => void = () => {}
+    pending.push(() => new Promise(resolve => { finishAnalysis = resolve }))
+    const expected = analyzed + 1
+    terminal.sendPcm(makeSpeechFrame(3900))
+    for (let index = 0; index < 10; index++) terminal.sendPcm(makeSpeechFrame(0))
+    await expect.poll(() => analyzed).toBe(expected)
+    expect((await host.registration('POST', 'api/devices/voice', { enabled: false })).status).toBe(200)
+    await terminal.waitForMessage(message => message.type === 'voice_availability' && !message.enabled && message.generation > 1)
+    finishAnalysis([{ text: '共栖，帮我创建关闭后的工单', speaker: 'other', startSample: 0, endSample: 100 }])
+    expect(capturesClosed).toBe(1)
+    await expect.poll(() => calls[2]!.events.some(event => event.type === 'session.close')).toBe(true)
+    expect(calls).toHaveLength(3)
+    expect(host.runtime.executor.activeCount()).toBe(1)
+    expect((await host.registration('POST', 'api/devices/gateway', { enabled: false })).status).toBe(200)
+    expect(host.runtime.lanGateway?.url).toBeUndefined()
+    const serverId = host.runtime.devices.serverId
+    await host.stop()
+    host = undefined
+
+    host = await startRuntime(undefined, options)
+    await host.runtime.idle()
+    expect(host.runtime.devices.serverId).toBe(serverId)
+    expect(host.runtime.lanGateway?.url).toBeUndefined()
+    expect(host.runtime.sources.instance('voice')?.enabled).toBe(false)
+    expect(host.runtime.executor.activeCount()).toBe(1)
+    const [working, queued] = host.agents.get(workerSessionId(first.ticketId))?.status === 'running' ? [first, second] : [second, first]
+    const firstWorker = workerSessionId(working.ticketId), secondWorker = workerSessionId(queued.ticketId)
+    const receivedAnswer = (worker: string, text: string) => host!.deliveries.mock.calls.some(([message]) =>
+      message.sessionId === worker && message.text.startsWith('{') && JSON.parse(message.text).text === text)
+    const question = '议程需要多长时间？'
+    await host.runTool(firstWorker, 'orchestrator_report', { state: 'progress', summary: '等待发言人补充', human_action: question })
+    workerIdle(host, firstWorker)
+    await host.runtime.idle()
+    expect(await (await guestApi(working.pickup, 'state', working.cookie)).json()).toMatchObject({ ticket: { id: working.ticketId, question } })
+    const answer = { requestId: 'guest-answer', text: '安排 45 分钟' }
+    expect((await guestApi(working.pickup, 'answer', working.cookie, answer)).status).toBe(202)
+    expect((await guestApi(working.pickup, 'answer', queued.cookie, answer)).status).toBe(401)
+    expect(receivedAnswer(firstWorker, answer.text)).toBe(false)
+    await host.runTool(secondWorker, 'orchestrator_report', { state: 'ready', summary: '排队访客的结果', human_action: null })
+    workerIdle(host, secondWorker)
+    await expect.poll(() => receivedAnswer(firstWorker, answer.text), { timeout: 8000 }).toBe(true)
+    expect(receivedAnswer(secondWorker, answer.text)).toBe(false)
+    await host.runTool(firstWorker, 'orchestrator_report', { state: 'ready', summary: '补充回答后的结果', human_action: null })
+    expect((await guestApi(working.pickup, 'answer', working.cookie, answer)).status).toBe(202)
+    expect(await (await guestApi(working.pickup, 'state', working.cookie)).json()).toMatchObject({ status: 'ended', ticket: { summary: '补充回答后的结果', ended: 'completed' } })
+    expect(await (await guestApi(queued.pickup, 'state', queued.cookie)).json()).toMatchObject({ status: 'ended', ticket: { summary: '排队访客的结果', ended: 'completed' } })
+
+    expect((await host.registration('POST', 'api/devices/gateway', { enabled: true })).status).toBe(200)
+    terminal = new SimulatedVoiceTerminal(host.runtime.lanGateway!.url!, [], credential.token)
+    expect(await terminal.waitForMessage(message => message.type === 'auth_ok')).toMatchObject({ deviceId })
+    await terminal.waitForMessage(message => message.type === 'voice_availability' && !message.enabled)
+    expect((await host.registration('POST', 'api/devices/voice', { enabled: true, groupWork: false })).status).toBe(200)
+    await terminal.waitForMessage(message => message.type === 'voice_availability' && message.enabled)
+    terminal.sendJson({ type: 'format', encoding: 'pcm_s16le', rate: 16000, channels: 1 })
+    await speak('共栖，请帮我准备第三份材料', 'third')
+    await expect.poll(() => calls[3]?.events.some(event => event.type === 'session.commentary.append' && event.content.includes('个人空间'))).toBe(true)
+    expect(host.runtime.store.tickets.list()).toHaveLength(2)
+  } finally {
+    terminal?.close()
+    try { await host?.stop() } finally {
+      for (const socket of upstream.clients) socket.terminate()
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
+      rmSync(stateDir, { recursive: true, force: true })
+    }
+  }
+}, 20_000)
 
 function workerIdle(host: Host, sessionId: string): void {
   const agent = host.agents.get(sessionId)!
@@ -85,7 +395,7 @@ class SimulatedVoiceTerminal {
       if (found) return found
       await new Promise(resolve => setTimeout(resolve, 15))
     }
-    throw new Error(`Timed out waiting for WebSocket message; seen: ${JSON.stringify(this.controlMessages)}`)
+    throw new Error(`Timed out waiting for WebSocket message; seen: ${this.controlMessages.map(message => message.type).join(', ')}`)
   }
 
   close(): void {
@@ -375,6 +685,16 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
     const aliceWorker = workerSessionId(aliceTicketId)
     const bobWorker = workerSessionId(bobTicketId)
 
+    const voiceSettings = host.runtime.store.settings().sources.voice!
+    const setVoice = (enabled: boolean) => host.runtime.settings.save('source:voice', { ...voiceSettings, enabled },
+      host.runtime.store.blockRevision('source:voice'), 'panel')
+    const beforeToggle = host.runtime.store.tickets.list()
+    expect(await setVoice(false)).toMatchObject({ restarting: false })
+    await terminal.waitForMessage(m => m.type === 'voice_availability' && m.enabled === false, 1000)
+    terminal.sendJson({ type: 'utterance', text: '关闭后不接收的语音', requestId: 'voice-off' })
+    for (let i = 0; i < 4; i++) terminal.sendPcm(makeSpeechFrame(3500))
+    for (let i = 0; i < 12; i++) terminal.sendPcm(makeSpeechFrame(0))
+
     // Alice's worker sees BOTH her private voice terminal AND the household appliance.
     const aliceList = await host.runTool(aliceWorker, 'lan_device_list', {}) as { devices: any[] }
     expect(aliceList.devices.map(d => d.deviceId).sort()).toEqual([privateDeviceId, householdDeviceId].sort())
@@ -392,6 +712,12 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
       arguments: { text: '空调温度已调整完毕' },
     })
     expect(speakCall).toMatchObject({ deviceId: privateDeviceId, tool: 'self.audio.speak' })
+    expect(transcribedPcmLengths).toHaveLength(1)
+    expect(host.runtime.store.read.recentTriggers(0, 100).some(trigger => trigger.text.includes('关闭后不接收的语音'))).toBe(false)
+    expect(host.runtime.store.tickets.list()).toEqual(beforeToggle)
+    expect(await setVoice(true)).toMatchObject({ restarting: false })
+    await terminal.waitForMessage(m => m.type === 'voice_availability' && m.enabled === true && m.generation > 1, 1000)
+    expect(terminal.ws.readyState).toBe(WebSocket.OPEN)
     expect(terminal.invokedTools).toEqual([
       { name: 'self.screen.show_notice', arguments: { text: '客厅空调已设为 24°C' } },
       { name: 'self.audio.speak', arguments: { text: '空调温度已调整完毕' } },

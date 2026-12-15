@@ -57,6 +57,7 @@ function summarizeToolOutput(raw: unknown): unknown {
   return { truncated: true, preview: serialized.slice(0, 8000) }
 }
 
+/** Owns paired device identities, discovered peers and member-scoped MCP access. */
 export class DeviceRegistry {
   readonly serverId: string
   private readonly pairings = new Map<string, PendingPairing>()
@@ -84,18 +85,21 @@ export class DeviceRegistry {
       this.serverId = 'srv-' + randomBytes(8).toString('hex')
       store.set(KV.devices.serverId, this.serverId)
     }
-    if (options.discovery) {
-      for (const type of options.watchTypes ?? DEFAULT_WATCH_TYPES) {
-        this.watchDisposers.push(options.discovery.watch({ type }, event => {
-          if (event.kind === 'down') {
-            this.discovered.delete(event.peer.key)
-            return
-          }
-          this.discovered.set(event.peer.key, event.peer)
-          this.syncOutboundPeerAddress(event.peer)
-        }))
-      }
-    }
+  }
+
+  watchDiscovery(): void {
+    const { discovery, watchTypes = DEFAULT_WATCH_TYPES } = this.options
+    if (!discovery || this.watchDisposers.length) return
+    for (const type of watchTypes) this.watchDisposers.push(discovery.watch({ type }, event => {
+      if (event.kind === 'down') { this.discovered.delete(event.peer.key); return }
+      this.discovered.set(event.peer.key, event.peer)
+      this.syncOutboundPeerAddress(event.peer)
+    }))
+  }
+
+  stopDiscovery(): void {
+    for (const dispose of this.watchDisposers.splice(0)) dispose()
+    this.discovered.clear()
   }
 
   private readonly httpMcp = () => this.options.httpMcp ?? new HttpMcpDriver()
@@ -474,6 +478,11 @@ export class DeviceRegistry {
     return record.access.ownerMemberId
   }
 
+  hasVoiceSurface(deviceId: string): boolean {
+    const record = this.store.get(KV.devices.record(deviceId))
+    return !!record && record.kind === 'inbound-ws' && record.surfaces.includes('voice') && this.isRecordOwnerValid(record)
+  }
+
   isOnline(record: LanDeviceRecord): boolean {
     if (!this.isRecordOwnerValid(record)) return false
     if (record.kind === 'inbound-ws') return this.inboundConnections.has(record.id)
@@ -632,7 +641,7 @@ export class DeviceRegistry {
   }
 
   close(): void {
-    for (const dispose of this.watchDisposers.splice(0)) dispose()
+    this.stopDiscovery()
     for (const [, pending] of this.pairings) pending.cancel()
     this.pairings.clear()
     for (const [, conn] of this.inboundConnections) conn.close('registry shutting down')

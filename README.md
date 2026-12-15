@@ -149,7 +149,8 @@ Beyond the core **Personal Portal + Weixin DM** deployment, CoNest builds on the
 | --- | --- | --- | --- |
 | **Feishu / Lark** | Available (Optional) | Self-built app integration supporting group member identity verification (`identityOnly`), in-group personal schedules (`groupSchedules`), and smart group addressing (`listen: smart`) with multi-bot routing without `@`. | [Architecture: Feishu Addressing](docs/conest/architecture.md#智能寻址) · [Schedules](docs/conest/schedules.md) |
 | **QQ Bot (Octop)** | Available (Optional, Source Only) | Connects to QQ Open Platform via a Python sidecar (`sidecars/octop-qq/bridge.py`) running Tencent Cloud Octop Gateway. Supports C2C DMs, group `@`, reply quoting, and smart group addressing (not pre-installed in the Docker image). | [QQ Bot Guide](docs/conest/octop-qq.md) |
-| **LAN Devices, MCP Tools & Voice Terminal** | Available (Optional, `lanEnabled`) | Decoupled mDNS (`_conest._tcp`) discovery, 6-digit pairing, capability pinning, WebSocket/HTTP MCP appliance tool bridge (`lan_device_list` / `lan_device_call`), and Android `voice-terminal` (v0.8). | [LAN Devices & Voice Terminal](docs/conest/lan-devices.md) |
+| **LAN Devices, MCP Tools & Voice Terminal** | Available (Optional, `lanEnabled`) | mDNS discovery, 6-digit pairing, capability pinning, WebSocket/HTTP MCP, and the Android voice terminal. | [LAN Devices & Voice Terminal](docs/conest/lan-devices.md) |
+| **Shared-room GPT-Live** | Pilot | Local speaker distinction and address gating on N100, independently switched voice, and guest tickets with single-ticket pickup. | [GPT-Live setup and sequence](docs/conest/gpt-live-implementation-plan.md) |
 | **GitHub Source** | Available (Inherited, Disabled by Default) | Upstream `dsh-superagent` workflow for watching a GitHub repository and executing issue/PR tickets. Explicitly disabled in default CoNest member setups. | [SETUP.md](SETUP.md) |
 | **Legacy CLI Provisioning** | Available (Compatibility) | Static `--credentials-file` (single owner) and `--members-file` initialization for non-web deployments. | [Legacy CLI Init](docs/conest/weixin-runtime.md#兼容命令行初始化) |
 
@@ -165,6 +166,7 @@ Beyond the core **Personal Portal + Weixin DM** deployment, CoNest builds on the
 | `pnpm check` | Run `typecheck`, `test`, and `build` sequentially. |
 | `pnpm test:offline` | Offline acceptance suite covering personal portals (real HTTP + SQLite), 10 members / 100 queued tickets with mid-queue restart, and in-memory IM transport tests. |
 | `pnpm test:local-mock` | Spins up a real local DSH runtime with mock OpenAI SSE + mock iLink I/O to verify web enrollment of 10 tenants, 100 tickets, restart recovery, concurrent frontstage chat, and cross-tenant rejection. Requires `npm ci --prefix containers/dsh --ignore-scripts` (or `CONEST_MOCK_DSH_BIN`). |
+| `pnpm test:voice:mock` | Starts the real CoNest and DSH processes with a headless voice terminal, loopback model endpoints and a temporary HTTPS pickup service. Requires the pinned DSH CLI and `openssl`. |
 | `pnpm m0` | Diagnostic CLI (`m0 doctor`, `m0 model`, `m0 login`, `m0 weixin`) for verifying connectivity without creating tickets (run `pnpm build` first). |
 
 ---

@@ -1,5 +1,6 @@
 /** Host-owned membership, immutable identity pins, private routers and model reference authorization in the original Store. */
 import { key, liveTicket, type Ticket, type Trigger } from '../core/index.ts'
+import { randomUUID } from 'node:crypto'
 import { ticketOfSession } from '../executor/dsh.ts'
 import { KV } from '../kv.ts'
 import type { Settings } from '../policy.ts'
@@ -63,9 +64,24 @@ export class Members {
   }
   routers(): string[] { return [...this.sessions.keys()] }
   isRouter(id: string): boolean { return this.sessions.has(id) }
-  routerMember(id: string): string | undefined { return this.allowed(id) ? this.sessions.get(id) : undefined }
+  routerMember(id: string): string | undefined {
+    const owner = this.sessions.get(id)
+    return owner && this.isActiveMember(owner) && this.allowed(id) ? owner : undefined
+  }
+  /** Create a voice guest's router only after a verified request, within the intake transaction. */
+  createVoiceGuest(): string {
+    if (!this.isolated()) throw new Error('Voice guests require member isolation')
+    const guest = `@guest:${randomUUID()}`, session = `guest-${key(this.masterId, guest)}`
+    this.store.set(KV.voice.guest(guest), true)
+    this.store.set(KV.members.session(guest), session)
+    this.store.afterCommit(() => { this.sessions.set(session, guest) })
+    return guest
+  }
+  isVoiceGuest(id: string): boolean { return id.startsWith('@guest:') && this.store.get(KV.voice.guest(id)) === true }
+  voiceGuestSession(id: string): boolean { return this.isVoiceGuest(this.sessionOwner(id)) }
   isActiveMember(id: string): boolean { return !!this.config().members?.some(member => member.id === id && member.status === 'active') }
   private active(member: string): boolean {
+    if (this.isVoiceGuest(member)) return true
     const settings = this.store.settings(), config = this.config(settings)
     return !!config.members?.some(item => item.id === member && item.status === 'active') && (settings.sources.personal?.enabled === true
       || settings.sources.weixin?.enabled !== false && weixinAccounts(config).some(account => account.memberId === member))
@@ -93,7 +109,7 @@ export class Members {
     const grant = this.store.get(KV.members.trigger(id))
     if (grant) return grant
     const trigger = this.store.triggers.get(id)
-    return !trigger ? DENIED : trigger.source === 'personal' || trigger.source === 'weixin' && this.isolated() ? DENIED : SHARED
+    return !trigger ? DENIED : trigger.source === 'voice' || trigger.source === 'personal' || trigger.source === 'weixin' && this.isolated() ? DENIED : SHARED
   }
   private ticketOwner(id: string): string {
     const ticket = this.store.tickets.get(id)
@@ -114,14 +130,16 @@ export class Members {
     return owner === SHARED || owner !== DENIED && this.active(owner)
   }
   /** Durable personal ownership, including while the member is disabled or the ticket is stopped. */
-  ticketMember(ticket: Ticket): string | undefined { return this.store.get(KV.members.trigger(ticket.origin.triggerId)) }
+  ticketMember(ticket: Ticket): string | undefined {
+    const owner = this.store.get(KV.members.trigger(ticket.origin.triggerId))
+    return owner && !this.isVoiceGuest(owner) ? owner : undefined
+  }
   /** Only an open ticket's own worker may research on behalf of its active owner. */
   canResearch(session: string): boolean {
     const id = ticketOfSession(session)
     const ticket = id && this.store.tickets.get(id)
     if (!ticket || !liveTicket(ticket)) return false
-    const owner = this.ticketMember(ticket)
-    return owner !== undefined && this.active(owner)
+    return this.active(this.ticketOwner(ticket.id))
   }
   /** Resolve the active member owning a private router Session or an open ticket's worker Session. */
   activeSessionMember(session: string): string | undefined {
@@ -201,7 +219,7 @@ export class Members {
     throw forbidden()
   }
   tools(session: string, name: string): boolean {
-    if (SCHEDULE_TOOLS.has(name)) return this.isRouter(session)
+    if (SCHEDULE_TOOLS.has(name)) return this.routerMember(session) !== undefined
     if (DEVICE_TOOLS.has(name)) return this.activeSessionMember(session) !== undefined
     if (!this.isolated()) return true
     if (MEMBER_WEB_TOOLS.includes(name)) return this.canResearch(session)
@@ -231,6 +249,7 @@ export class Members {
   /** Policy prompts retain only this member's identities; host paths and other Source configurations are never composed. */
   settingsFor(session: string): Settings {
     const settings = this.store.settings(), owner = this.sessionOwner(session), config = this.config(settings)
+    if (this.isVoiceGuest(owner)) return { ...settings, sources: {}, policy: { rules: [], sources: {} } }
     const allowed = weixinAccounts(config).filter(account => account.memberId === owner).map(account => ({ id: weixinActorId(account.accountId, account.ownerId) }))
     return { ...settings, sources: {}, policy: { ...settings.policy, sources: owner === SHARED
       ? Object.fromEntries(Object.entries(settings.policy.sources).filter(([source]) => !['weixin', 'personal'].includes(source)))

@@ -30,10 +30,12 @@ export type VoiceOrbState = 'connecting' | 'listening' | 'thinking' | 'turn_comp
 
 export interface LanVoiceSession {
   readonly deviceId: string
-  readonly memberId: string
+  readonly memberId?: string
   sendVoiceState(state: VoiceOrbState): void
   sendSubtitle(text: string): void
   sendToolProgress(text: string): void
+  sendSpeakerLabel(label: string): void
+  sendVoicePickup(url: string, qr?: string): void
   sendPcmFrame(pcm16kMonoLe: Buffer): boolean
 }
 
@@ -75,6 +77,7 @@ function certFingerprintHex(certPem: Buffer): string | undefined {
   }
 }
 
+/** Runs the paired LAN WebSocket transport and binds its audio surface independently of MCP. */
 export class LanGatewayServer {
   private server?: Server
   private wss?: WebSocketServer
@@ -83,6 +86,7 @@ export class LanGatewayServer {
   private fingerprint?: string
   private voiceSubscriber?: VoiceSessionSubscriber
   private readonly sockets = new Set<WebSocket>()
+  private readonly voiceBindings = new Map<WebSocket, () => void>()
 
   constructor(
     private readonly registry: DeviceRegistry,
@@ -107,8 +111,15 @@ export class LanGatewayServer {
   /** Register the decoupled voice surface subscriber; returns an unregister callback. */
   subscribeVoice(subscriber: VoiceSessionSubscriber): () => void {
     this.voiceSubscriber = subscriber
-    return () => { if (this.voiceSubscriber === subscriber) this.voiceSubscriber = undefined }
+    this.refreshVoice()
+    return () => {
+      if (this.voiceSubscriber !== subscriber) return
+      this.voiceSubscriber = undefined
+      this.refreshVoice()
+    }
   }
+
+  refreshVoice(): void { for (const bind of this.voiceBindings.values()) bind() }
 
   async start(): Promise<void> {
     const { host, port, certFile, keyFile } = this.config
@@ -142,8 +153,12 @@ export class LanGatewayServer {
     wss.on('connection', (ws, req) => { this.handleSocket(ws, req) })
 
     await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(port, host, resolve)
+      const failed = (error: Error) => reject(error)
+      server.once('error', failed)
+      server.listen(port, host, () => {
+        server.off('error', failed)
+        resolve()
+      })
     })
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('LAN gateway failed to acquire listen port')
@@ -197,6 +212,8 @@ export class LanGatewayServer {
     let detachRegistry: (() => void) | undefined
     let cancelPairing: (() => void) | undefined
     let voiceCallbacks: VoiceSessionCallbacks | undefined
+    let voiceGeneration = 0
+    let voiceFormat: Parameters<NonNullable<VoiceSessionCallbacks['onFormat']>>[0] | undefined
     let nextRpcId = 1
     const pendingRpcs = new Map<number, PendingRpc>()
 
@@ -204,6 +221,34 @@ export class LanGatewayServer {
       if (ws.readyState !== WebSocket.OPEN) return false
       ws.send(JSON.stringify(payload))
       return true
+    }
+
+    const bindVoice = () => {
+      const generation = ++voiceGeneration
+      voiceCallbacks?.onClose?.()
+      voiceCallbacks = undefined
+      if (!authenticatedId || !this.registry.hasVoiceSurface(authenticatedId)) return
+      const memberId = this.registry.voiceSurfaceMember(authenticatedId)
+      const subscriber = this.voiceSubscriber
+      if (subscriber) {
+        const sendVoice = (payload: Record<string, unknown>) => generation === voiceGeneration && sendJson(payload)
+        voiceCallbacks = subscriber({
+          deviceId: authenticatedId,
+          memberId,
+          sendVoiceState: state => { sendVoice({ type: 'voice_state', state }) },
+          sendSubtitle: text => { sendVoice({ type: 'subtitle', text: text.slice(0, 256) }) },
+          sendToolProgress: text => { sendVoice({ type: 'tool_progress', text: text.slice(0, 256) }) },
+          sendSpeakerLabel: label => { sendVoice({ type: 'voice_speaker', label }) },
+          sendVoicePickup: (url, qr) => { sendVoice({ type: 'voice_pickup', url, qr }) },
+          sendPcmFrame: pcm => {
+            if (generation !== voiceGeneration || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 512_000) return false
+            ws.send(pcm, { binary: true })
+            return true
+          },
+        })
+      }
+      sendJson({ type: 'voice_availability', enabled: !!voiceCallbacks, generation })
+      if (voiceFormat) voiceCallbacks?.onFormat?.(voiceFormat)
     }
 
     const failPendingRpcs = (reason: string) => {
@@ -277,7 +322,8 @@ export class LanGatewayServer {
         if (tools) this.registry.reportDeviceTools(deviceId, tools, surfaces)
       }).catch(() => { /* Pure voice or display devices without an MCP responder simply ignore `type: "mcp"`. */ })
 
-      this.attachVoiceIfAuthorized(deviceId, ws, sendJson, next => { voiceCallbacks = next })
+      this.voiceBindings.set(ws, bindVoice)
+      bindVoice()
     }
 
     const headerToken = extractBearer(req)
@@ -393,14 +439,12 @@ export class LanGatewayServer {
       }
 
       if (type === 'format') {
-        if (!voiceCallbacks && this.voiceSubscriber) {
-          this.attachVoiceIfAuthorized(authenticatedId, ws, sendJson, next => { voiceCallbacks = next })
-        }
-        voiceCallbacks?.onFormat?.({
+        voiceFormat = {
           encoding: typeof message.encoding === 'string' ? message.encoding : 'pcm_s16le',
           rate: typeof message.rate === 'number' ? message.rate : 16000,
           channels: typeof message.channels === 'number' ? message.channels : 1,
-        })
+        }
+        voiceCallbacks?.onFormat?.(voiceFormat)
         return
       }
 
@@ -410,9 +454,6 @@ export class LanGatewayServer {
       }
 
       if (type === 'utterance' && typeof message.text === 'string') {
-        if (!voiceCallbacks && this.voiceSubscriber) {
-          this.attachVoiceIfAuthorized(authenticatedId, ws, sendJson, next => { voiceCallbacks = next })
-        }
         voiceCallbacks?.onUtteranceText?.(
           message.text,
           typeof message.requestId === 'string' ? message.requestId : undefined,
@@ -422,6 +463,8 @@ export class LanGatewayServer {
 
     const cleanup = () => {
       this.sockets.delete(ws)
+      this.voiceBindings.delete(ws)
+      voiceGeneration++
       cancelPairing?.()
       cancelPairing = undefined
       detachRegistry?.()
@@ -435,49 +478,18 @@ export class LanGatewayServer {
     ws.on('error', cleanup)
   }
 
-  private attachVoiceIfAuthorized(
-    deviceId: string,
-    ws: WebSocket,
-    sendJson: (payload: Record<string, unknown>) => boolean,
-    setCallbacks: (callbacks: VoiceSessionCallbacks | undefined) => void,
-  ): void {
-    if (!this.voiceSubscriber) return
-    const memberId = this.registry.voiceSurfaceMember(deviceId)
-    if (!memberId) return
-    const session: LanVoiceSession = {
-      deviceId,
-      memberId,
-      sendVoiceState: state => { sendJson({ type: 'voice_state', state }) },
-      sendSubtitle: text => { sendJson({ type: 'subtitle', text: text.slice(0, 256) }) },
-      sendToolProgress: text => { sendJson({ type: 'tool_progress', text: text.slice(0, 256) }) },
-      sendPcmFrame: pcm16kMonoLe => {
-        if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 512_000) return false
-        ws.send(pcm16kMonoLe, { binary: true })
-        return true
-      },
-    }
-    setCallbacks(this.voiceSubscriber(session))
-  }
-
   async stop(): Promise<void> {
-    if (this.unpublishMdns) {
-      const unpublish = this.unpublishMdns
-      this.unpublishMdns = undefined
-      await unpublish().catch(() => undefined)
-    }
-    for (const ws of [...this.sockets]) {
-      try { ws.close(1001, 'Server shutting down') } catch { /* Ignore socket teardown errors. */ }
-    }
+    this.listenPort = undefined
+    const unpublish = this.unpublishMdns
+    this.unpublishMdns = undefined
+    for (const ws of this.sockets) ws.terminate()
     this.sockets.clear()
     const wss = this.wss
     this.wss = undefined
-    if (wss) await new Promise<void>(resolve => wss.close(() => resolve()))
     const server = this.server
     this.server = undefined
-    if (server) {
-      server.closeAllConnections()
-      await new Promise<void>(resolve => server.close(() => resolve()))
-    }
-    this.listenPort = undefined
+    server?.closeAllConnections()
+    await Promise.allSettled([unpublish?.(), wss && new Promise<void>(resolve => wss.close(() => resolve())),
+      server && new Promise<void>(resolve => server.close(() => resolve()))])
   }
 }

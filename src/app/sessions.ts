@@ -16,7 +16,7 @@ import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
 import { initializeRoleModel, selectRouterModel } from './role-models.ts'
 import { bundledSkills, promptFile } from './skill-files.ts'
-import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
+import { defaultPrompts, SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
 import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
@@ -311,10 +311,14 @@ export class Sessions {
       const version = this.promptFor(agent, context.signal !== undefined)
       const current = ticket && host.store.tickets.get(ticket.id)
       if (host.members?.isolated() && !host.members.allowed(agent.id)) throw new Error('Member access revoked')
+      const voiceGuest = host.members?.voiceGuestSession(agent.id)
+      const config = voiceGuest ? { ...defaultPrompts(), persona: version.config.persona } : version.config
       const composed = host.members?.isolated()
-        ? host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', [], host.members.settingsFor(agent.id))
-        : host.prompts.compose(version.config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
-      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${privateRouter ? privateRouting : ''}${current ? mandateInstructions(current.mandate) : ''}`
+        ? host.prompts.compose(config, master ? 'orchestrator' : 'worker', [], host.members.settingsFor(agent.id))
+        : host.prompts.compose(config, master ? 'orchestrator' : 'worker', current ? host.environment(current) : undefined)
+      const guest = voiceGuest
+        ? '\nThis request came from an unregistered speaker in a physical room. Work on public material and the information provided in this request. For member data, device control, or other private actions, direct the requester to their authenticated personal space. Results and questions are delivered on the ticket pickup page.\n' : ''
+      return `[dsh-superagent prompt revision ${version.revision}]\n${composed}\n${privateRouter ? privateRouting : ''}${guest}${current ? mandateInstructions(current.mandate) : ''}`
     }, ...(master ? { complete: true } : {}) }))
     // A recreated skill scope (e.g. after the skills service restarts) starts empty, so reset `binding.skills` before rebinding.
     const skillScope = agent.ctx.inject(['skills'], scope => {
@@ -376,7 +380,7 @@ export class Sessions {
     const isolated = members?.isolated() ? members : undefined
     // The ownership pin survives suspension. Keep the same tool mask when an existing worker resumes;
     // check the member's current authority at each dispatch and when its asynchronous result returns.
-    const research = isolated && agent.id === workerSessionId(ticket.id) && isolated.ticketMember(ticket)
+    const research = isolated && agent.id === workerSessionId(ticket.id) && (isolated.ticketMember(ticket) || isolated.voiceGuestSession(agent.id))
     const restriction = research ? restrictMemberWeb(agent)
       : agent.ctx.tools.restrict({ allow: isolated ? [] : WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent)) })
     const disposers = [restriction, agent.ctx.tools.guard(() => {

@@ -30,11 +30,11 @@ import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 import { PORTAL_ADMIN_PATH, registrationHttp } from './portal-http.ts'
 import type { Portal } from './portal.ts'
 import type { PerformanceView, PerformanceWindow } from './performance-types.ts'
-import type { DeviceRegistry } from './devices/registry.ts'
+import type { DeviceAdministration } from './portal-http.ts'
 
 export interface HttpHost {
   readonly registration?: { portal: Portal; origin(): string | undefined; performance(window: PerformanceWindow): PerformanceView;
-    devices?: { registry: DeviceRegistry; lanUrl?: () => string | undefined } }
+    devices?: DeviceAdministration }
   readonly store: Store
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>

@@ -55,6 +55,7 @@ function parseRpcPayload(rawText: string, contentType: string, expectedId: numbe
   return JSON.parse(rawText) as JsonRpcResponse
 }
 
+/** Lists and invokes device tools over Streamable HTTP MCP. */
 export class HttpMcpDriver {
   private nextId = 1
 

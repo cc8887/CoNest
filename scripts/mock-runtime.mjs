@@ -49,14 +49,15 @@ if (!webEnrollment) writeFileSync(directoryFile, JSON.stringify({ members: users
   }) }))
 const defaultModel = 'offline-default'
 const requests = [], calls = [], routed = new Set(), replied = new Set()
+const memberDeviceTools = ['lan_device_list', 'lan_device_call']
 const routerTools = [
   'orchestrator_read', 'orchestrator_route', 'orchestrator_schedule_create', 'orchestrator_schedule_list',
   'orchestrator_schedule_cancel', 'orchestrator_ticket_retry', 'orchestrator_ticket_request_status',
-  'orchestrator_ticket_note', 'orchestrator_trigger_requeue', 'orchestrator_reply', 'orchestrator_thread_unsubscribe',
+  'orchestrator_ticket_note', 'orchestrator_trigger_requeue', 'orchestrator_reply', 'orchestrator_thread_unsubscribe', ...memberDeviceTools,
 ].sort()
 const workerTools = [
   'orchestrator_read', 'orchestrator_ack', 'orchestrator_thread_unrelated', 'orchestrator_thread_follow',
-  'orchestrator_trigger_handback', 'orchestrator_report',
+  'orchestrator_trigger_handback', 'orchestrator_report', ...memberDeviceTools,
 ].sort()
 const researchWorkerTools = [...workerTools, 'web_search', 'web_fetch'].sort()
 const researchOperations = []

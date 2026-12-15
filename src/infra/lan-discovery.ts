@@ -345,6 +345,7 @@ export class MemoryLanNetwork {
   }
 }
 
+/** In-process discovery node used to test LAN peers without network broadcasts. */
 export class MemoryLanDiscovery implements LanDiscovery {
   private closed = false
   private readonly owned = new Set<string>()

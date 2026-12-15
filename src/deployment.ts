@@ -38,7 +38,7 @@ export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
   stateDir: string
   portal?: { host: string; port: number; origin?: string; certFile?: string; keyFile?: string }
-  lan?: { host: string; port: number; advertise?: boolean; serviceName?: string; certFile?: string; keyFile?: string }
+  lan?: { host: string; port: number; initiallyEnabled?: boolean; advertise?: boolean; serviceName?: string; certFile?: string; keyFile?: string }
   requireFollowUpApproval: boolean
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
@@ -57,8 +57,8 @@ export function machineOf(config: DeploymentConfig): Machine {
   const { stateDir, requireFollowUpApproval, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
   return { stateDir, requireFollowUpApproval, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
     portal: { host: config.portalHost, port: config.portalPort, origin: config.portalOrigin, certFile: config.portalTlsCertFile, keyFile: config.portalTlsKeyFile },
-    ...(config.lanEnabled ? { lan: { host: config.lanHost, port: config.lanPort, advertise: config.lanAdvertise,
-      serviceName: config.lanServiceName, certFile: config.lanTlsCertFile, keyFile: config.lanTlsKeyFile } } : {}) }
+    lan: { host: config.lanHost, port: config.lanPort, initiallyEnabled: config.lanEnabled, advertise: config.lanAdvertise,
+      serviceName: config.lanServiceName, certFile: config.lanTlsCertFile, keyFile: config.lanTlsKeyFile } }
 }
 
 export const GithubAccountsSchema = z.object({

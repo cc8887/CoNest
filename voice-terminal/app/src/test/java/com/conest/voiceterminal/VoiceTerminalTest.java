@@ -69,6 +69,32 @@ public class VoiceTerminalTest {
     }
 
     @Test
+    public void pausesMicAndPlaybackButKeepsDeviceSessionWhenVoiceIsDisabled() {
+        AtomicLong clock = new AtomicLong(1000L);
+        FakeHost host = new FakeHost();
+        VoiceSessionController controller = new VoiceSessionController(clock::get, "test terminal", host);
+        controller.onSocketOpened();
+        controller.onTextMessage("{\"type\":\"auth_ok\",\"serverId\":\"test-server\"}");
+        assertTrue(controller.shouldTransmitMicFrame());
+        controller.onTextMessage("{\"type\":\"voice_pickup\",\"url\":\"https://conest.example/g/one/#code=test\",\"qr\":\"data:image/png;base64,dGVzdA==\"}");
+        assertEquals(1, controller.voicePickups().size());
+        controller.onTextMessage("{\"type\":\"voice_availability\",\"enabled\":false,\"generation\":2}");
+        assertTrue(controller.isConnected());
+        assertTrue(controller.capturePaused());
+        assertFalse(controller.shouldTransmitMicFrame());
+        assertFalse(controller.shouldAcceptBinaryPlayback(640));
+        assertTrue(controller.voicePickups().isEmpty());
+        assertEquals(1, host.flushCount);
+        controller.onTextMessage("{\"type\":\"voice_availability\",\"enabled\":true,\"generation\":1}");
+        assertTrue(controller.capturePaused());
+        controller.onTextMessage("{\"type\":\"voice_availability\",\"enabled\":true,\"generation\":3}");
+        assertFalse(controller.capturePaused());
+        assertTrue(controller.shouldTransmitMicFrame());
+        assertTrue(controller.shouldAcceptBinaryPlayback(640));
+        assertEquals(0, host.clearPairingCount);
+    }
+
+    @Test
     public void pairsOverRealWebSocketAndBlocksMicrophoneUntilPaired() throws Exception {
         AtomicLong clock = new AtomicLong(1000L);
         BlockingQueue<String> serverReceived = new LinkedBlockingQueue<>();

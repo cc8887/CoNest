@@ -1,0 +1,12 @@
+services:
+  conest:
+    environment:
+      OPENAI_API_KEY_FILE: /etc/conest/voice/openai-api-key
+      CONEST_VOICE_MODELS: /etc/conest/voice/models
+    volumes:
+      - type: bind
+        source: ${CONEST_VOICE_DIR:-./secrets/voice}
+        target: /etc/conest/voice
+        read_only: true
+        bind:
+          create_host_path: false

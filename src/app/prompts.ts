@@ -11,10 +11,10 @@ import { Versions } from './versions.ts'
 import { KV } from '../kv.ts'
 
 /** Prompt sections the team writes; the built-in parts follow dsh-superagent's text until the team overrides them. */
-export const TEAM_SECTIONS = ['communication', 'scope', 'delivery'] as const
+export const TEAM_SECTIONS = ['persona', 'communication', 'scope', 'delivery'] as const
 export type TeamSection = typeof TEAM_SECTIONS[number]
 /** Markdown headings for each team section; fixed prompt sections refer to them by these exact names. */
-const TEAM_HEADINGS: Record<TeamSection, string> = { communication: 'Communication', scope: 'Ticket scope', delivery: 'Delivery requirements' }
+const TEAM_HEADINGS: Record<TeamSection, string> = { persona: 'Shared agent persona', communication: 'Communication', scope: 'Ticket scope', delivery: 'Delivery requirements' }
 export const SKILL_NAME = /^[a-z][a-z0-9-]*$/
 /** Prefix prepended to skill names when registering them in DSH Sessions. */
 export const SKILL_PREFIX = 'dsh-superagent-'
@@ -32,7 +32,7 @@ const OverrideSchema = z.object({ text: z.string(),
  * A configuration, whose overrides may name a part a later version no longer has, which `Prompts.validate` drops when the
  * saved version holds it and refuses otherwise.
  */
-export const PromptConfigSchema = z.object({ communication: z.string(), scope: z.string(), delivery: z.string(),
+export const PromptConfigSchema = z.object({ persona: z.string().max(4000).optional(), communication: z.string(), scope: z.string(), delivery: z.string(),
   skills: z.record(SkillNameSchema, z.string()), overrides: z.record(z.string(), OverrideSchema).optional()
     .describe('Text in place of a built-in part, by its key in prompts/defaults; a part not named follows its built-in text.') }).strict()
 export type PromptConfig = z.infer<typeof PromptConfigSchema>

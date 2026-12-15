@@ -107,6 +107,7 @@ interface Received { source?: string; scope?: Record<string, unknown>; row?: str
 /**
  * How the gate admitted the Trigger a Mandate came from, which `revalidate` re-checks (see `docs/002`):
  * - `addressed`: a sender on the Source's list addressed the agent;
+ * - `verifiedSource`: a persisted source-side grant names the requester and authorizes this specific request;
  * - `followup`: a message on a Thread that has tickets;
  * - `admission`: the cell of the receiving scope's admission row; `observation` when it made an inferred candidate under
  *   an accept mode;
@@ -116,6 +117,7 @@ interface Received { source?: string; scope?: Record<string, unknown>; row?: str
  */
 export type MandateBasis = Received & { sender?: string; rules?: string[] } & (
   | { via: 'addressed'; addressed: AddressKind }
+  | { via: 'verifiedSource'; addressed: AddressKind }
   | { via: 'followup'; authority?: string }
   | { via: 'admission'; cell: AdmissionCell; addressed?: AddressKind; observation?: { mode: AcceptMode } }
   | { via: 'listed'; addressed?: AddressKind; observation?: { mode?: AcceptMode }; authority?: string }

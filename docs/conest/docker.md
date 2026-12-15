@@ -17,7 +17,7 @@ git push origin refs/tags/docker-v0.2.0-alpha.5
 
 ## 下载与启动
 
-本仓库为私有仓库，下载需要有权限的 GitHub 账号。从同一 Release 下载所有附件到独立目录：镜像归档、源码、Compose、模型模板、DOCKER.md、VALIDATION.json 和 SHA256SUMS。
+从同一 GitHub Release 下载所有附件到独立目录，包括镜像归档、源码、Compose、模型模板、DOCKER.md、VALIDATION.json 和 SHA256SUMS。
 
 ```bash
 sha256sum --check SHA256SUMS
@@ -73,7 +73,21 @@ docker compose up -d
 
 `down` 保留数据；`down -v` 会删除卷，不是普通停止或升级命令。旧 `init`、`init-members` 和 M0 命令保留兼容，单 owner 路径见旧版 Release 的部署说明。
 
-Compose 使用非 root UID 1000、只读根文件系统、noexec 临时目录、2 个 CPU 和 2 GB 内存，无宿主目录或 Docker socket 挂载。成员工具受宿主检查，配置网页凭据后，个人工单可使用托管搜索和取页。底层 DSH 权限预设仍为 `danger-full-access`，不构成 OS 沙箱。2 GB 是初始配置，不是 N100 的容量保证。
+默认 Compose 使用非 root UID 1000、只读根文件系统、noexec 临时目录、2 个 CPU 和 2 GB 内存，无宿主目录或 Docker socket 挂载。成员工具受宿主检查，配置网页凭据后，个人工单可使用托管搜索和取页。底层 DSH 权限预设仍为 `danger-full-access`，不构成 OS 沙箱。2 GB 是初始配置，不是 N100 的容量保证。
+
+## 可选的 GPT Live 语音部署
+
+使用包含 GPT Live 的源码构建镜像。默认 `compose.yml` 可独立启动。需要现场多人语音时，叠加源码中的 [compose.voice.yml](../../compose.voice.yml)。覆盖文件将宿主机的 `./secrets/voice` 只读挂载到容器的 `/etc/conest/voice`。也可以设置 `CONEST_VOICE_DIR`，指向仓库外的私有目录。
+
+在宿主目录的 `openai-api-key` 文件中只填写 OpenAI key。声学模型和 Linux x64 原生依赖放在同目录的 `models/`。宿主目录需存在并允许容器的 UID 1000 读取所需文件。通过文件提供的 OpenAI key 不会进入容器环境，`OPENAI_API_KEY_FILE` 保存的是路径。Tencent 的评估和工单模型继续使用现有的 `secrets/model-test.env`。
+
+```bash
+docker compose -f compose.yml -f compose.voice.yml up -d
+```
+
+为已运行的容器首次追加这项挂载时，Compose 会重新创建容器并使用原数据卷。提前挂载后，可以从后台热启停语音来源。
+
+在后台打开**局域网设备**，为已配对设备开启**用于现场多人语音**。唤起词、音色、开关和设备绑定继续由挂载的 `conest-data` 卷持久化。只挂载文件时，现场多人语音仍由后台开关和设备绑定控制。更换密钥文件后，在线关闭并重新开启语音来源，让已连接终端读取新文件。 [语音启用步骤与模型列表](gpt-live-implementation-plan.md#在-n100-上启用)
 
 ## 本地构建与验收
 

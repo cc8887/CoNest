@@ -12,6 +12,7 @@ import type { Schedule } from './app/schedules.ts'
 import type { FollowUpAuthorizationRecord } from './app/follow-up-authorization.ts'
 import type { PrivateTurn } from './app/private-turns.ts'
 import type { LanDeviceRecord } from './app/devices/types.ts'
+import type { VoiceRequest } from './app/voice-guests.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
 export type Key<V> = string & { readonly __value?: V }
@@ -42,6 +43,8 @@ export const KV = {
     session: family<string, [member: string]>('member-router:'), trigger: family<string, [trigger: string]>('member-trigger:'),
     feishuOwner: family<string, [app: string, sender: string]>('member-feishu-owner:', (...parts) => JSON.stringify(parts)),
     feishuBinding: family<FeishuMemberBinding>('member-feishu-binding:'), groupMatch: family<GroupMatch>('member-group-match:') },
+  voice: { guest: family<true>('voice-guest:'), request: family<VoiceRequest>('voice-request:'),
+    pickup: family<{ requestId: string; expiresAt: number }>('voice-pickup:') },
   schedules: { record: family<Schedule, [member: string, id: string]>('schedule:'),
     active: family<number, [member: string, id: string]>('active-schedule:'), group: family<GroupScheduleOrigin>('group-schedule-request:') },
   privateTurns: { record: family<PrivateTurn>('private-turn:'), current: family<string>('private-turn-current:'),
@@ -58,6 +61,7 @@ export const KV = {
     feishuCode: family<string>('portal-feishu-code:') },
   /** LAN Devices: decoupled household/private device registry, capability snapshots and hashed bearer tokens. */
   devices: { serverId: record<string>('lan-server-id'),
+    enabled: record<boolean>('lan-gateway-enabled'),
     record: family<LanDeviceRecord, [device: string]>('lan-device:'),
     token: family<string, [digest: string]>('lan-device-token:') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */

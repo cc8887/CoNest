@@ -178,6 +178,16 @@ public class VoiceService extends Service {
         return service.controller.dialogueItems();
     }
 
+    static List<VoiceSessionController.VoicePickup> voicePickups() {
+        VoiceService service = active;
+        return service == null || service.controller == null ? Collections.emptyList() : service.controller.voicePickups();
+    }
+
+    static String speakerLabel() {
+        VoiceService service = active;
+        return service == null || service.controller == null ? "" : service.controller.speakerLabel();
+    }
+
     static int currentTurn() {
         VoiceService service = active;
         if (service == null || service.controller == null) return 0;
@@ -379,6 +389,7 @@ public class VoiceService extends Service {
                     consecutiveDisconnects = 0;
                     connectedSocket = ws;
                     controller.onSocketOpened();
+                    synchronized (captureGate) { captureGate.notifyAll(); }
                     Log.i(TAG, "websocket connected to " + currentUrl);
                 }
             }
@@ -386,9 +397,11 @@ public class VoiceService extends Service {
             @Override public void onMessage(WebSocket ws, String text) {
                 if (ws != connectedSocket) return;
                 boolean wasMuted = controller.isMuted();
+                boolean wasPaused = controller.capturePaused();
                 controller.onTextMessage(text);
                 boolean nowMuted = controller.isMuted();
                 if (wasMuted != nowMuted) applyMuteState(nowMuted);
+                if (wasPaused != controller.capturePaused()) synchronized (captureGate) { captureGate.notifyAll(); }
             }
 
             @Override public void onMessage(WebSocket ws, ByteString bytes) {
@@ -429,6 +442,7 @@ public class VoiceService extends Service {
     private void teardownSocketLocked(int code) {
         connectedSocket = null;
         if (controller != null) controller.onSocketClosed(code);
+        synchronized (captureGate) { captureGate.notifyAll(); }
         WebSocket old = socket;
         socket = null;
         if (old != null) old.cancel();
@@ -479,14 +493,14 @@ public class VoiceService extends Service {
             long bytes = 0, sentFrames = 0, readFrames = 0, nextLog = SystemClock.elapsedRealtime() + 5000;
             while (running) {
                 synchronized (captureGate) {
-                    boolean mutedNow = controller.isMuted();
-                    if (mutedNow && recording) {
+                    if (controller.capturePaused() && recording) {
                         local.stop();
                         recording = false;
+                        microphoneLevel = 0;
                         controller.setRecording(false);
                         Log.i(TAG, "mic capture paused");
                     }
-                    while (running && controller.isMuted()) captureGate.wait();
+                    while (running && controller.capturePaused()) captureGate.wait(250L);
                     if (!running) break;
                     if (!recording) {
                         local.startRecording();
@@ -502,7 +516,7 @@ public class VoiceService extends Service {
                 synchronized (captureGate) {
                     if (!running) break;
                     if (count == AudioRecord.ERROR_DEAD_OBJECT) return true;
-                    if (controller.isMuted()) continue;
+                    if (controller.capturePaused()) continue;
                     if (count <= 0) throw new IllegalStateException("audio read error=" + count);
                     readFrames++;
                     microphoneLevel = microphoneLevel * 0.65f + pcmLevel(data, 0, count) * 0.35f;

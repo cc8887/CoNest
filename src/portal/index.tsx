@@ -4,10 +4,11 @@ import { createRoot } from 'react-dom/client'
 import type { OperatorDevicesView, PersonalSpace, PersonalTask, PersonalView, RegistrationView } from '../app/portal-types.ts'
 import type { LanDeviceView } from '../app/devices/types.ts'
 import type { PerformanceMetric, PerformanceView, PerformanceWindow } from '../app/performance-types.ts'
+import type { VoiceGuests } from '../app/voice-guests.ts'
 import css from './portal.css?raw'
 
 const style = document.createElement('style'); style.textContent = css; document.head.append(style)
-const boot = JSON.parse(document.getElementById('portal-boot')!.textContent!) as { mode: 'admin' | 'tenant'; id?: string }
+const boot = JSON.parse(document.getElementById('portal-boot')!.textContent!) as { mode: 'admin' | 'tenant' | 'guest'; id?: string }
 const ADMIN = '/orchestrator/registration/api/members'
 const PERFORMANCE = '/orchestrator/registration/performance'
 const DEVICES = '/orchestrator/registration/devices'
@@ -167,6 +168,7 @@ const metricNames: Record<PerformanceMetric, string> = {
   wechat_answer: '微信问答响应', foreground_queue: '前台排队', worker_queue: '工单排队',
   model_call: '模型调用', model_retry: '模型重试', first_token: '首 token', reasoning: '推理输出',
   wechat_delivery: '微信投递', wechat_send: '微信发送尝试',
+  voice_address: '语音寻址', voice_first_audio: '语音首包', voice_receipt: '语音请求收件', voice_acceptance: '语音工单受理',
 }
 const time = (ms: number | null | undefined) => ms == null ? '—' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`
 
@@ -177,7 +179,7 @@ function PerformancePage() {
   const groups = data?.window === window ? data.groups : undefined
   return <AdminLayout page="performance">
     <header className="hero">
-      <h1>性能</h1><p>按角色和模型查看微信响应、模型调用、排队和投递。</p>
+      <h1>性能</h1><p>按角色和模型查看语音与微信响应、模型调用、排队和投递。</p>
     </header>
     <div className="performance-controls">
       <div role="group" aria-label="统计时段">
@@ -195,8 +197,9 @@ function PerformancePage() {
         <h2>{title}</h2>
         <div className="performance-table" tabIndex={0} role="region" aria-label={`${title}指标表`}>
           <table><thead><tr><th scope="col">指标</th><th scope="col">样本数</th><th scope="col">P50</th><th scope="col">P95</th><th scope="col">失败率</th></tr></thead>
-            <tbody>{(Object.keys(metricNames) as PerformanceMetric[]).filter(metric => group.role === 'foreground'
-              ? metric !== 'worker_queue' : metric !== 'wechat_answer' && metric !== 'foreground_queue').map(metric => {
+            <tbody>{(Object.keys(metricNames) as PerformanceMetric[]).filter(metric => metric.startsWith('voice_')
+              ? group.metrics.some(summary => summary.metric === metric)
+              : group.role === 'foreground' ? metric !== 'worker_queue' : metric !== 'wechat_answer' && metric !== 'foreground_queue').map(metric => {
               const summary = group.metrics.find(item => item.metric === metric)
               return <tr key={metric}><th scope="row">{metricNames[metric]}</th><td>{summary?.samples ?? 0}</td>
                 <td>{time(summary?.p50Ms)}</td><td>{time(summary?.p95Ms)}</td>
@@ -258,6 +261,12 @@ function DevicesPage() {
       await reload()
     } catch (err) { setNotice((err as Error).message) } finally { setBusy(false) }
   }
+  async function toggleSource(path: string, value: Record<string, boolean>) {
+    setBusy(true); setNotice('')
+    try { await request(`${api}/${path}`, 'POST', value, true) }
+    catch (error) { setNotice((error as Error).message) }
+    finally { await reload(); setBusy(false) }
+  }
   return <AdminLayout page="devices">
     <header className="hero">
       <span className="eyebrow">LAN DISCOVERY &amp; MCP TOOLS</span>
@@ -265,6 +274,18 @@ function DevicesPage() {
       <p>统一管理 mDNS 自动发现的语音终端与家庭 MCP 智能设备。{data?.lanUrl ? `局域网接入端点：${data.lanUrl}` : ''}</p>
     </header>
     <Notice text={notice || error?.message} />
+    {data && <section className="task-section">
+      <h2>设备与现场语音</h2>
+      <div className="button-row">
+        {data.lanEnabled !== undefined && <button className="secondary" disabled={busy} onClick={() => void toggleSource('gateway', { enabled: !data.lanEnabled })}>
+          {data.lanEnabled && data.lanUrl ? '关闭局域网网关' : '开启局域网网关'}</button>}
+        {data.voice && <><button className="secondary" disabled={busy} onClick={() => void toggleSource('voice', { enabled: !data.voice!.enabled })}>
+          {data.voice.enabled ? '关闭语音' : '开启语音'}</button>
+          <label><input type="checkbox" disabled={busy} checked={data.voice.guests} onChange={event => void toggleSource('voice', { guests: event.target.checked })} />访客对话</label>
+          <label><input type="checkbox" disabled={busy} checked={data.voice.groupWork} onChange={event => void toggleSource('voice', { groupWork: event.target.checked })} />现场群聊发单</label></>}
+      </div>
+      {data.voice?.status && <p className="hint">{data.voice.status}</p>}
+    </section>}
     <section className="task-section">
       <div className="section-heading"><h2>mDNS 自动发现设备</h2><span className="hint">{data?.discovered.length ?? 0} 台在线广播</span></div>
       {!data?.discovered.length && <div className="empty">当前局域网内暂未扫到未纳管的 `_mcp._tcp` / `_home-assistant._tcp` 广播设备。</div>}
@@ -310,6 +331,9 @@ function DevicesPage() {
           {dev.pendingToolsCount > 0 && <p className="hint">有 {dev.pendingToolsCount} 项待审批的新增或变更工具。</p>}
         </div>
         <div className="button-row">
+          {dev.surfaces.includes('voice') && data.voice && <button className="secondary" disabled={busy || dev.status !== 'active'}
+            onClick={() => void toggleSource(`${dev.id}/room-voice`, { enabled: !data.voice!.devices.includes(dev.id) })}>
+            {data.voice.devices.includes(dev.id) ? '退出现场多人语音' : '用于现场多人语音'}</button>}
           {dev.pendingToolsCount > 0 && <button disabled={busy} onClick={() => void deviceAction(dev.id, 'approve')}>批准工具变更</button>}
           <button className="secondary" disabled={busy} onClick={() => void deviceAction(dev.id, 'toggle', dev.status)}>{dev.status === 'active' ? '停用' : '启用'}</button>
           <button className="text-button danger" disabled={busy} onClick={() => void deviceAction(dev.id, 'delete')}>移除</button>
@@ -428,6 +452,37 @@ function Tenant() {
     </Modal>}
   </div>
 }
-createRoot(document.getElementById('root')!).render(boot.mode === 'tenant' ? <Tenant />
+function VoicePickup() {
+  const base = `/g/${boot.id}/api`
+  const [code, setCode] = useState(new URLSearchParams(location.hash.slice(1)).get('code') ?? '')
+  const [busy, setBusy] = useState(false), [notice, setNotice] = useState(''), [answer, setAnswer] = useState('')
+  useEffect(() => { history.replaceState(null, '', location.pathname) }, [])
+  const load = useCallback(() => request<ReturnType<VoiceGuests['view']>>(`${base}/state`), [base])
+  const { data, error, reload } = useData(load, true, 2500)
+  const state = error instanceof ApiFailure && error.status === 401 ? undefined : data
+  async function submit(event: FormEvent, action: 'exchange' | 'answer') {
+    event.preventDefault(); setNotice(''); setBusy(true)
+    try {
+      await request(`${base}/${action}`, 'POST', action === 'exchange' ? { code: code.trim() } : { requestId: crypto.randomUUID(), text: answer })
+      if (action === 'exchange') setCode(''); else setAnswer('')
+      await reload()
+    } catch (failure) { setNotice((failure as Error).message) } finally { setBusy(false) }
+  }
+  return <div className="login-shell"><Brand /><section className="login-card">
+    <h1>语音工单取件</h1><Notice text={notice || (error instanceof ApiFailure && error.status === 401 ? undefined : error?.message)} />
+    {state ? <><h2>{state.ticket?.title ?? '语音请求'}</h2>
+      <p>{state.ticket?.ended === 'completed' ? '已完成' : stages[state.status] ?? (state.status === 'received' ? '已收到，等待评估' : '评估已结束')}</p>
+      <div className="result-text">{state.text}</div>
+      {state.ticket?.summary && <div className="result-text">{state.ticket.summary}</div>}
+      {state.messages.map((message, index) => <p key={index}>{message}</p>)}
+      {state.ticket?.question && <form onSubmit={event => void submit(event, 'answer')}><label htmlFor="voice-answer">{state.ticket.question}</label>
+        <textarea id="voice-answer" rows={3} required maxLength={8000} value={answer} onChange={event => setAnswer(event.target.value)} />
+        <button disabled={busy}>发送回复</button></form>}
+    </> : <form onSubmit={event => void submit(event, 'exchange')}><label htmlFor="voice-code">本单取件码</label>
+      <input id="voice-code" required autoComplete="off" maxLength={43} value={code} onChange={event => setCode(event.target.value)} />
+      <button disabled={busy}>领取工单</button></form>}
+  </section></div>
+}
+createRoot(document.getElementById('root')!).render(boot.mode === 'tenant' ? <Tenant /> : boot.mode === 'guest' ? <VoicePickup />
   : location.pathname.replace(/\/$/, '') === PERFORMANCE ? <PerformancePage />
   : location.pathname.replace(/\/$/, '') === DEVICES ? <DevicesPage /> : <Admin />)

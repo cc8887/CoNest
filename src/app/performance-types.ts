@@ -3,6 +3,7 @@ export type PerformanceWindow = '24h' | '7d'
 export type PerformanceRole = 'foreground' | 'worker'
 export type PerformanceMetric = 'wechat_answer' | 'first_token' | 'reasoning' | 'model_call' | 'model_retry'
   | 'foreground_queue' | 'worker_queue' | 'wechat_delivery' | 'wechat_send'
+  | 'voice_address' | 'voice_first_audio' | 'voice_receipt' | 'voice_acceptance'
 
 export interface PerformanceSummary {
   metric: PerformanceMetric

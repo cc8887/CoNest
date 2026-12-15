@@ -1,5 +1,5 @@
 /** Browser enrollment and personal-space credentials; all durable state lives in the existing Store. */
-import { randomBytes, createHash } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -14,6 +14,7 @@ import type { Settings } from './settings.ts'
 import type { Store } from './store.ts'
 import type { Schedules } from './schedules.ts'
 import { personalTrigger } from '../sources/personal.ts'
+import { portalNonce as nonce, portalDigest as digest } from './portal-credentials.ts'
 
 export interface BindingRecord { id: string; memberId: string; phase: BindingPhase; expiresAt: number; qr?: string; ticket?: string;
   baseURL?: string; refreshes: number; error?: string }
@@ -25,8 +26,6 @@ interface PortalHost { store: Store; members: Members; settings: Pick<Settings, 
   workerTurnStartedAt(ticketId: string): number | undefined;
   onMemberStatusChanged?(): void;
   receive(trigger: Trigger): ReceiveResult; requestPass(): void }
-const nonce = () => randomBytes(32).toString('base64url')
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const terminal = (phase: BindingPhase) => ['bound', 'failed', 'expired', 'cancelled'].includes(phase)
 /** Safe web rejection: neither provider responses nor host paths are sent to a browser. */
 export class PortalError extends Error { constructor(readonly status: number, message: string) { super(message) } }

@@ -196,6 +196,8 @@ final class VoiceSessionController {
 
     private boolean connected;
     private boolean authenticated;
+    private boolean voiceEnabled = true;
+    private long voiceGeneration;
     private boolean recording;
     private boolean muted;
     private boolean discardReply;
@@ -213,6 +215,20 @@ final class VoiceSessionController {
     private String replyCaption = "";
     private String progressCaption = "";
     private String noticeCaption = "";
+    private String speakerLabel = "";
+    private final List<VoicePickup> pickups = new ArrayList<>();
+
+    static final class VoicePickup {
+        final String url;
+        final String qr;
+        final long until;
+
+        VoicePickup(String url, String qr, long until) {
+            this.url = url;
+            this.qr = qr;
+            this.until = until;
+        }
+    }
 
     private final List<MutableDialogueEntry> dialogueLog = new ArrayList<>();
     private final WaveformSampler micSampler = new WaveformSampler();
@@ -465,6 +481,8 @@ final class VoiceSessionController {
     synchronized void onSocketOpened() {
         connected = true;
         authenticated = false;
+        voiceEnabled = true;
+        voiceGeneration = 0;
         handshakeSeen = false;
         openedAt = clockMs.getAsLong();
         discardReply = false;
@@ -494,6 +512,8 @@ final class VoiceSessionController {
         }
         connected = false;
         authenticated = false;
+        pickups.clear();
+        speakerLabel = "";
         handshakeSeen = false;
         playbackEpoch++;
         playbackActiveUntil = 0L;
@@ -548,7 +568,7 @@ final class VoiceSessionController {
 
     synchronized boolean shouldAcceptBinaryPlayback(int frameBytes) {
         if (frameBytes <= 0 || frameBytes > 64000 || (frameBytes % 2) != 0) return false;
-        if (!connected || !authenticated || discardReply) return false;
+        if (!connected || !authenticated || !voiceEnabled || discardReply) return false;
         turnReceivedBinaryPcm = true;
         return true;
     }
@@ -566,15 +586,19 @@ final class VoiceSessionController {
      * preventing the terminal from feeding its own spoken replies back into server-side VAD.
      */
     synchronized boolean shouldTransmitMicFrame() {
-        adoptLegacyBridgeIfDue();
-        if (!connected || !authenticated || bridgeState == OrbState.PAIRING || muted) return false;
+        if (capturePaused()) return false;
         long now = clockMs.getAsLong();
         return playbackActiveUntil == 0L || now >= playbackActiveUntil + ECHO_TAIL_MS;
     }
 
+    synchronized boolean capturePaused() {
+        adoptLegacyBridgeIfDue();
+        return !connected || !authenticated || !voiceEnabled || muted;
+    }
+
     synchronized boolean canInterrupt() {
         long now = clockMs.getAsLong();
-        return connected && authenticated && (bridgeState == OrbState.THINKING || now < playbackActiveUntil);
+        return connected && authenticated && voiceEnabled && (bridgeState == OrbState.THINKING || now < playbackActiveUntil);
     }
 
     synchronized void interrupt() {
@@ -617,6 +641,7 @@ final class VoiceSessionController {
         if (muted) return OrbState.MUTED;
         if (now < playbackActiveUntil) return OrbState.SPEAKING;
         if (!connected) return OrbState.CONNECTING;
+        if (!voiceEnabled) return OrbState.IDLE;
         if (bridgeState == OrbState.TURN_COMPLETE) {
             if (now >= turnCompleteUntil) {
                 bridgeState = OrbState.LISTENING;
@@ -632,9 +657,18 @@ final class VoiceSessionController {
         return bridgeState == OrbState.PAIRING ? pairingCode : "";
     }
 
+    synchronized List<VoicePickup> voicePickups() {
+        long now = clockMs.getAsLong();
+        pickups.removeIf(item -> item.until <= now);
+        return pickups.isEmpty() ? Collections.emptyList() : new ArrayList<>(pickups);
+    }
+
+    synchronized String speakerLabel() { return speakerLabel; }
+
     synchronized String currentCaption(OrbState state) {
         long now = clockMs.getAsLong();
         if (state == OrbState.PAIRING) return pairingHint;
+        if (state == OrbState.IDLE && connected && !voiceEnabled) return "语音已关闭";
         if (state == OrbState.THINKING && !progressCaption.isEmpty()) return progressCaption;
         if ((state == OrbState.SPEAKING || now < replyVisibleUntil) && !replyCaption.isEmpty()) {
             return replyCaption;
@@ -716,6 +750,44 @@ final class VoiceSessionController {
                 if (!authenticated) return;
                 String response = DeviceMcpResponder.handle(message.optJSONObject("payload"), mcpActions);
                 if (response != null) host.sendText(response);
+                return;
+            }
+            if ("voice_availability".equals(type)) {
+                long generation = message.optLong("generation", 0L);
+                if (!authenticated || generation <= voiceGeneration) return;
+                voiceGeneration = generation;
+                voiceEnabled = message.optBoolean("enabled", false);
+                bridgeState = voiceEnabled ? OrbState.LISTENING : OrbState.IDLE;
+                discardReply = !voiceEnabled;
+                turnReceivedBinaryPcm = false;
+                if (voiceEnabled) {
+                    host.sendText(FORMAT_FRAME);
+                } else {
+                    playbackEpoch++;
+                    playbackActiveUntil = turnCompleteUntil = replyVisibleUntil = 0L;
+                    replyCaption = progressCaption = "";
+                    pickups.clear();
+                    speakerLabel = "";
+                    deactivateKind(EntryKind.TOOL_PROGRESS);
+                    deactivateKind(EntryKind.ASSISTANT_VOICE);
+                    host.onFlushPlayback();
+                }
+                return;
+            }
+            if (!voiceEnabled) return;
+            if ("voice_speaker".equals(type)) {
+                if (authenticated) speakerLabel = sanitizeCaption(message.optString("label", ""));
+                return;
+            }
+            if ("voice_pickup".equals(type)) {
+                if (!authenticated) return;
+                String url = message.optString("url", "");
+                String qr = message.optString("qr", "");
+                if (url.length() > 512 || !url.startsWith("https://")) return;
+                if (!qr.startsWith("data:image/png;base64,") || qr.length() > 24000) qr = "";
+                pickups.removeIf(item -> item.url.equals(url) || item.until <= clockMs.getAsLong());
+                if (pickups.size() >= 8) pickups.remove(0);
+                pickups.add(new VoicePickup(url, qr, clockMs.getAsLong() + 120000L));
                 return;
             }
             if ("user_subtitle".equals(type) || "transcript".equals(type)) {
