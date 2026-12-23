@@ -66,10 +66,16 @@ import { QqIngress, qqLaunch, type QqConfig } from './qq-ingress.ts'
 import { OctopTransport, type OctopTransportOptions, type QqTransportFactory } from '../sources/octop-transport.ts'
 import { BonjourLanDiscovery, type LanDiscovery } from '../infra/lan-discovery.ts'
 import { DeviceRegistry } from './devices/registry.ts'
+import { HarnessMcpBridge } from './devices/harness-mcp.ts'
+import { FormulaIngress } from './devices/formula-ingress.ts'
+import { DeviceEventIngress } from './devices/event-ingress.ts'
+import { configuredOpenBmbFormulaProvider, type FormulaVisionProvider } from '../sources/formula.ts'
 import type { HttpMcpDriver } from './devices/http-mcp-driver.ts'
 import { LanGatewayServer } from './devices/ws-gateway.ts'
-import { VoiceConfigSchema, VoiceSurface, type VoiceConfig, type VoiceSpeechProvider } from '../sources/voice.ts'
+import { VoiceConfigSchema, VoiceSurface, type VoiceConfig } from '../sources/voice.ts'
 import { VoiceGuests } from './voice-guests.ts'
+import { SurfaceIdentityResolver } from './surface-identity.ts'
+import { SurfaceRegistry, type SurfaceDescriptor } from '../ingress/surface.ts'
 import { sherpaAnalysis, type VoiceAnalyzerFactory } from '../sources/voice/analysis.ts'
 import { configuredLiveKey, liveModel } from '../sources/voice/live.ts'
 
@@ -106,6 +112,11 @@ export class Runtime extends Service implements SourceHost {
   readonly members: Members
   readonly portal: Portal
   readonly devices: DeviceRegistry
+  readonly surfaceIdentity: SurfaceIdentityResolver
+  readonly surfaces: SurfaceRegistry
+  readonly harnessMcp: HarnessMcpBridge
+  readonly deviceEvents: DeviceEventIngress
+  readonly formulaIngress: FormulaIngress
   readonly lanDiscovery?: LanDiscovery
   readonly lanGateway?: LanGatewayServer
   readonly voiceSurface: VoiceSurface
@@ -127,8 +138,10 @@ export class Runtime extends Service implements SourceHost {
   constructor(ctx: Context, readonly machine: Machine, restart: () => void, adapters: {
     weixin?: WeixinClient; bindingPollMs?: number; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory
     privateTurnTiming?: PrivateTurnTiming; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver
-    voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number; voiceAnalyzer?: VoiceAnalyzerFactory
+    voiceFrameIntervalMs?: number; voiceAnalyzer?: VoiceAnalyzerFactory
     voiceLiveEndpoint?: string; voiceLiveKey?: () => string | undefined
+    formulaProvider?: FormulaVisionProvider; formulaSubscriber?: (deviceId: string) => string | undefined
+    eventSubscriber?: (deviceId: string) => string | undefined
   } = {}) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -174,6 +187,37 @@ export class Runtime extends Service implements SourceHost {
         const bot = setup.configured() ? setup.deployment.feishu : undefined
         return source?.enabled && source.config.identityOnly && bot ? { bot, config: source.config } : undefined
       })
+      const surfaceIdentity = this.surfaceIdentity = new SurfaceIdentityResolver({
+        store,
+        members,
+        devices,
+        groupIdentity,
+        personalEnabled: () => store.settings().sources.personal?.enabled === true && sources.instance('personal')?.enabled === true,
+      })
+      const surfaces = this.surfaces = new SurfaceRegistry()
+      const textSurfaces: readonly SurfaceDescriptor[] = [
+        {
+          id: 'text-personal', source: 'personal', modality: 'text', fastReplyEngine: 'llm',
+          fallbackPolicy: 'require_member', supportsGroupOrPublic: false, defaultResultDelivery: 'origin_channel',
+          label: { zh: '个人空间网页', en: 'Personal web space' },
+        },
+        {
+          id: 'text-weixin', source: 'weixin', modality: 'text', fastReplyEngine: 'llm',
+          fallbackPolicy: 'require_member', supportsGroupOrPublic: false, defaultResultDelivery: 'origin_channel',
+          label: { zh: '微信私聊', en: 'Weixin DM' },
+        },
+        {
+          id: 'text-feishu', source: 'feishu', modality: 'text', fastReplyEngine: 'llm',
+          fallbackPolicy: 'fallback_public', supportsGroupOrPublic: true, defaultResultDelivery: 'origin_channel',
+          label: { zh: '飞书群聊与私聊', en: 'Feishu group and DM' },
+        },
+        {
+          id: 'text-qq', source: 'qq', modality: 'text', fastReplyEngine: 'llm',
+          fallbackPolicy: 'require_member', supportsGroupOrPublic: true, defaultResultDelivery: 'durable_personal_space',
+          label: { zh: 'QQ 私聊与群聊', en: 'QQ DM and group' },
+        },
+      ]
+      for (const descriptor of textSurfaces) this.disposers.push(surfaces.register(descriptor))
       const links: LinkHost = { store, links: this.sourceLinks, commands, sources, lifetime: this.lifetime,
         visibleTicket: (trigger, ticket) => members.sameOwner(trigger, ticket),
         groupSchedule: id => !!store.get(KV.schedules.group(id)) }
@@ -211,7 +255,7 @@ export class Runtime extends Service implements SourceHost {
         },
         record: (label, samples, at) => performance.record(label, samples, at),
       }, local: message => this.voiceGuests.localDelivery(message), allowed: message => {
-        if (message.channel.source === 'voice') return this.voiceSurface.canDeliver(message.channel.address)
+        if (message.channel.source === 'voice') return false
         if (message.groupDelivery) return this.groupCollaboration.allowed(message)
         const request = message.channel.address.scheduleRequest
         if (!request || message.channel.source !== 'feishu') return true
@@ -341,12 +385,35 @@ export class Runtime extends Service implements SourceHost {
         workerTurnStartedAt: id => sessions.workerTurnStartedAt(id),
         onMemberStatusChanged: () => { devices.enforceActiveOwners() },
         receive: trigger => passes.receive(trigger), requestPass: () => passes.request() }, adapters.weixin, { pollMs: adapters.bindingPollMs })
+      const harnessMcp = this.harnessMcp = new HarnessMcpBridge({ store, devices, identity: surfaceIdentity, portal: this.portal })
+      this.disposers.push(surfaces.register(harnessMcp.descriptor))
+      const deviceEvents = this.deviceEvents = new DeviceEventIngress({
+        store,
+        devices,
+        identity: surfaceIdentity,
+        portal: this.portal,
+        resolveSubscriber: adapters.eventSubscriber ?? adapters.formulaSubscriber,
+      })
+      const formulaIngress = this.formulaIngress = new FormulaIngress({
+        store,
+        devices,
+        identity: surfaceIdentity,
+        portal: this.portal,
+        deviceEvents,
+        provider: adapters.formulaProvider ?? configuredOpenBmbFormulaProvider(),
+        resolveSubscriber: adapters.formulaSubscriber ?? adapters.eventSubscriber,
+        onError: error => report(error),
+      })
+      this.disposers.push(() => { formulaIngress.dispose() })
+      // Register specialized `/lan/events/formula` before generic `/lan/events/:eventType` so legacy formula payloads keep matching first.
+      const lanEndpoints = [harnessMcp.lanEndpoint(), formulaIngress.lanEndpoint(), deviceEvents.lanEndpoint()]
+      const portalExtensions = [harnessMcp.portalExtension(), formulaIngress.portalExtension(), deviceEvents.portalExtension()]
       if (machine.portal) {
         this.disposers.push(sources.register(personalKind(id => !!WeixinConfigSchema.parse(store.settings().sources.weixin?.config ?? {}).members?.some(member => member.id === id && member.status === 'active'))))
-        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests)
+        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests, portalExtensions)
       }
       const voice = this.voiceSurface = new VoiceSurface({
-        store, members, devices, guests, speech: adapters.voiceSpeech, lifetime: this.lifetime,
+        store, members, devices, identity: surfaceIdentity, guests, lifetime: this.lifetime,
         enabled: () => sources.instance('voice')?.enabled === true,
         personalEnabled: () => store.settings().sources.personal?.enabled === true && sources.instance('personal')?.enabled === true,
         config: () => sources.instance<VoiceConfig>('voice')?.config ?? VoiceConfigSchema.parse({}),
@@ -363,14 +430,20 @@ export class Runtime extends Service implements SourceHost {
         },
         get health() { return sources.healthEntries(['voice']).get('voice')! },
         measure: (metric, elapsed) => performance.record({ role: 'foreground', model: liveModel }, [{ metric, elapsed }]),
-        receive: trigger => passes.receive(trigger), frameIntervalMs: adapters.voiceFrameIntervalMs,
+        submitMemberTask: (memberId, requestId, text) => {
+          this.portal.submit(memberId, requestId, text)
+          return true
+        },
+        frameIntervalMs: adapters.voiceFrameIntervalMs,
       })
+      this.disposers.push(surfaces.register(voice.descriptor))
       this.disposers.push(sources.register(voice.kind))
       voice.status(false)
       if (machine.lan) {
         this.lanGateway = new LanGatewayServer(devices, machine.lan, {
           discovery: lanDiscovery,
           health: this.lanHealth,
+          httpEndpoints: lanEndpoints,
         })
         this.disposers.push(this.lanGateway.subscribeVoice(voice.attachSession))
       }

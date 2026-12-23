@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { createRoot } from 'react-dom/client'
 import type { OperatorDevicesView, PersonalSpace, PersonalTask, PersonalView, RegistrationView } from '../app/portal-types.ts'
 import type { LanDeviceView } from '../app/devices/types.ts'
+import type { HarnessDraftView } from '../app/devices/harness-mcp.ts'
+import type { DeviceEventMemberSummary } from '../app/devices/event-ingress.ts'
 import type { PerformanceMetric, PerformanceView, PerformanceWindow } from '../app/performance-types.ts'
 import type { VoiceGuests } from '../app/voice-guests.ts'
 import css from './portal.css?raw'
@@ -390,6 +392,71 @@ function Admin() {
         </section></> : <section className="welcome"><span>✦</span><h2>从一位成员开始</h2><p>创建后会自动生成微信二维码和个人入口。</p></section>}</div></div>
     <footer>CoNest · 每个人都有自己的空间</footer></AdminLayout>
 }
+const harnessCategories: Record<HarnessDraftView['category'], string> = {
+  restock: '补货清单',
+  prep_note: '备餐记录',
+  reminder: '个人提醒',
+  task: '个人任务',
+}
+
+function DeviceEventsSection({ base }: { base: string }) {
+  const load = useCallback(() => request<DeviceEventMemberSummary>(`${base}/events`), [base])
+  const { data } = useData(load, true, 3000)
+  if (!data || !data.events.length) return null
+  const typeSummary = Object.entries(data.todayByType).map(([type, count]) => `${type} ${count}次`).join(' · ')
+  return <section className="task-section">
+    <div className="section-heading">
+      <h2>设备感知记录与诊断汇总</h2>
+      <span className="hint">{data.todayDate} · 今日 {data.todayCount} 条{typeSummary ? `（${typeSummary}）` : ''}</span>
+    </div>
+    {data.events.map(ev => <article className="task-row" key={ev.eventId}>
+      <div className="task-main">
+        <span className={`task-stage ${ev.ticketStage === 'completed' ? 'stage-ended' : 'stage-working'}`}>
+          {ev.title} · {ev.category}{ev.ticketStage === 'completed' ? ' · 已汇总' : ' · 诊断中'}
+        </span>
+        <h3>{ev.localTime} · {ev.summary}</h3>
+        <p>{ev.diagnosisSummary || (ev.uncertaintyNote ? `视觉提示：${ev.uncertaintyNote}` : 'CoNest 正在生成诊断汇总…')}</p>
+        <time>{ev.deviceName} · 置信度：{ev.confidence === 'high' ? '高' : ev.confidence === 'medium' ? '中' : '低'}</time>
+      </div>
+    </article>)}
+  </section>
+}
+
+function HarnessDraftsSection({ base, onConfirmed, onNotice }: { base: string; onConfirmed: () => Promise<void>; onNotice: (text: string) => void }) {
+  const load = useCallback(() => request<{ drafts: HarnessDraftView[] }>(`${base}/harness/drafts`), [base])
+  const { data, reload } = useData(load, true, 1500)
+  const [busyId, setBusyId] = useState<string>()
+  const drafts = data?.drafts ?? []
+  if (!drafts.length) return null
+  async function act(draft: HarnessDraftView, kind: 'confirm' | 'dismiss') {
+    setBusyId(draft.draftId)
+    try {
+      await request(`${base}/harness/drafts/${draft.deviceId}/${kind}`, 'POST', { draftId: draft.draftId, revision: draft.revision })
+      onNotice(kind === 'confirm' ? `已确认「${draft.itemName}」并提交为个人任务。` : `已忽略候选「${draft.itemName}」。`)
+      await Promise.all([reload(), onConfirmed()])
+    } catch (error) {
+      onNotice((error as Error).message)
+    } finally {
+      setBusyId(undefined)
+    }
+  }
+  return <section className="task-section">
+    <div className="section-heading"><h2>来自松果 CAM 的待确认候选</h2><span className="hint">{drafts.length} 条待你本人确认</span></div>
+    {drafts.map(draft => <article className="task-row" key={draft.draftId}>
+      <div className="task-main">
+        <span className="task-stage stage-queued">{harnessCategories[draft.category]} · 第 {draft.revision} 版</span>
+        <h3>{draft.itemName}{draft.itemCode ? ` · 编号 ${draft.itemCode}` : ''}</h3>
+        <p>{draft.previewText}</p>
+        <time>{draft.deviceName} · {new Date(draft.updatedAt).toLocaleTimeString('zh-CN')}</time>
+      </div>
+      <div className="button-row">
+        <button disabled={busyId === draft.draftId} onClick={() => void act(draft, 'confirm')}>确认提交</button>
+        <button className="secondary" disabled={busyId === draft.draftId} onClick={() => void act(draft, 'dismiss')}>忽略</button>
+      </div>
+    </article>)}
+  </section>
+}
+
 function Tenant() {
   const id = boot.id!, base = `/t/${id}/api`
   const [ready, setReady] = useState(false), [loginError, setLoginError] = useState<string>(), [notice, setNotice] = useState<string>()
@@ -428,6 +495,8 @@ function Tenant() {
       {!member.bound && <div className="connect-banner"><div><strong>把微信也连接进来</strong><p>网页和微信中的任务属于同一个个人空间。</p></div><button className="secondary" onClick={() => setTab('wechat')}>去扫码绑定</button></div>}
       <section className="composer"><h2>新任务</h2><form onSubmit={event => void submit(event)}><label className="sr-only" htmlFor="new-task">描述需要处理的事情</label><textarea id="new-task" placeholder="例如：帮我整理明天出行前的准备清单…" required maxLength={8000} value={text} onChange={event => setText(event.target.value)} rows={3} />
         <div className="composer-footer"><span>定时任务请注明首次执行时间、时区和是否重复</span><button disabled={busy}>{busy ? '提交中…' : '提交任务 →'}</button></div></form></section>
+      <DeviceEventsSection base={base} />
+      <HarnessDraftsSection base={base} onConfirmed={reload} onNotice={text => setNotice(text)} />
       <section className="task-section"><div className="section-heading"><h2>定时任务</h2><span className="hint">{data.schedules.length} 个待执行</span></div>
         {data.schedules.map(schedule => <article className="task-row" key={schedule.id}><div className="task-main"><h3>{schedule.title}</h3>
           <p>{{ once: '仅一次', daily: '每天', weekly: '每周' }[schedule.repeat]} · 下次执行（本地时间）</p><time dateTime={schedule.nextAt}>{new Date(schedule.nextAt).toLocaleString('zh-CN')}</time></div>

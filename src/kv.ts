@@ -12,6 +12,9 @@ import type { Schedule } from './app/schedules.ts'
 import type { FollowUpAuthorizationRecord } from './app/follow-up-authorization.ts'
 import type { PrivateTurn } from './app/private-turns.ts'
 import type { LanDeviceRecord } from './app/devices/types.ts'
+import type { HarnessDraftRecord, HarnessReceiptRecord } from './app/devices/harness-mcp.ts'
+import type { FormulaEventRecord } from './app/devices/formula-ingress.ts'
+import type { DeviceEventRecord } from './app/devices/event-ingress.ts'
 import type { VoiceRequest } from './app/voice-guests.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
@@ -64,6 +67,14 @@ export const KV = {
     enabled: record<boolean>('lan-gateway-enabled'),
     record: family<LanDeviceRecord, [device: string]>('lan-device:'),
     token: family<string, [digest: string]>('lan-device-token:') },
+  /** O5 Harness MCP bridge: per-device unconfirmed candidate drafts, revision counters and confirmed receipts. */
+  harness: { drafts: family<HarnessDraftRecord[], [device: string]>('harness-drafts:'),
+    revision: family<number, [device: string]>('harness-revision:'),
+    receipt: family<HarnessReceiptRecord, [draftId: string]>('harness-receipt:') },
+  /** Generic device/vision event ingress: idempotent multi-type event records owned by the target member tenant. */
+  deviceEvents: { event: family<DeviceEventRecord, [id: string]>('device-event:') },
+  /** Formula camera ingress: legacy idempotent formula event receipts (mirrored into `deviceEvents`). */
+  formula: { event: family<FormulaEventRecord, [id: string]>('formula-event:') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */

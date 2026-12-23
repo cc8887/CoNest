@@ -1,10 +1,12 @@
 /**
- * Standalone LAN HTTP/HTTPS + WebSocket gateway (`/lan/ws` & `/lan/info`).
- * Keeps DSH management (`:3088`) strictly loopback-isolated while multiplexing:
+ * Standalone LAN HTTP/HTTPS + WebSocket gateway (`/lan/ws`, `/lan/info`, and pluggable `LanHttpEndpoint`s).
+ * Keeps DSH management (`:3088`) strictly loopback-isolated while remaining completely decoupled from
+ * concrete business endpoints (such as O5 Harness MCP, generic vision events, or specialized analyzers):
  *   1. mDNS advertisement (`_conest._tcp.local.`) via `LanDiscovery`
  *   2. 6-digit device pairing & bearer-token authentication via `DeviceRegistry`
  *   3. Device-side MCP JSON-RPC 2.0 (`type: "mcp"`, `tools/list` & `tools/call`) over WebSocket
- *   4. Decoupled binary audio / control stream forwarding to optional surface subscribers (such as `VoiceSurface`)
+ *   4. Decoupled binary audio / control stream forwarding to optional voice surface subscribers
+ *   5. Pluggable HTTP endpoints registered via `LanHttpEndpoint[]`
  */
 import { X509Certificate, createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -14,6 +16,7 @@ import { isIP } from 'node:net'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { LanDiscovery } from '../../infra/lan-discovery.ts'
 import type { HealthEntry } from '../../infra/health.ts'
+import type { LanHttpEndpoint } from './endpoints.ts'
 import type { DeviceRegistry, InboundDeviceConnection } from './registry.ts'
 import type { DeviceSurface } from './types.ts'
 
@@ -30,7 +33,6 @@ export type VoiceOrbState = 'connecting' | 'listening' | 'thinking' | 'turn_comp
 
 export interface LanVoiceSession {
   readonly deviceId: string
-  readonly memberId?: string
   sendVoiceState(state: VoiceOrbState): void
   sendSubtitle(text: string): void
   sendToolProgress(text: string): void
@@ -42,7 +44,6 @@ export interface LanVoiceSession {
 export interface VoiceSessionCallbacks {
   onFormat?(format: { encoding: string; rate: number; channels: number }): void
   onPcmFrame?(pcm16kMonoLe: Buffer): void
-  onUtteranceText?(text: string, requestId?: string): void
   onInterrupt?(): void
   onClose?(): void
 }
@@ -77,7 +78,7 @@ function certFingerprintHex(certPem: Buffer): string | undefined {
   }
 }
 
-/** Runs the paired LAN WebSocket transport and binds its audio surface independently of MCP. */
+/** Runs the paired LAN WebSocket transport, mDNS advertisement, and pluggable HTTP endpoints. */
 export class LanGatewayServer {
   private server?: Server
   private wss?: WebSocketServer
@@ -95,6 +96,7 @@ export class LanGatewayServer {
       discovery?: LanDiscovery
       health?: HealthEntry
       rpcTimeoutMs?: number
+      httpEndpoints?: readonly LanHttpEndpoint[]
     } = {},
   ) {}
 
@@ -133,9 +135,16 @@ export class LanGatewayServer {
     const key = keyFile ? readFileSync(keyFile) : undefined
     this.fingerprint = cert ? certFingerprintHex(cert) : undefined
 
-    const onHttp = (req: IncomingMessage, res: ServerResponse) => { this.handleHttp(req, res) }
+    const onHttp = (req: IncomingMessage, res: ServerResponse) => {
+      void this.handleHttp(req, res).catch(() => {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ error: 'Internal Server Error' }))
+        }
+      })
+    }
     const server = this.server = cert && key ? createHttpsServer({ cert, key }, onHttp) : createServer(onHttp)
-    server.requestTimeout = 15_000
+    server.requestTimeout = 50_000
     server.headersTimeout = 10_000
 
     const wss = this.wss = new WebSocketServer({ noServer: true, maxPayload: 131_072 })
@@ -187,14 +196,24 @@ export class LanGatewayServer {
     })
   }
 
-  private handleHttp(req: IncomingMessage, res: ServerResponse): void {
+  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
+    for (const endpoint of this.options.httpEndpoints ?? []) {
+      if (await endpoint.handle(req, res, url)) return
+    }
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/lan/info') {
+      const advertised: Record<string, string | boolean> = {}
+      for (const endpoint of this.options.httpEndpoints ?? []) {
+        for (const [k, v] of Object.entries(endpoint.info?.() ?? {})) {
+          if (v !== undefined) advertised[k] = v
+        }
+      }
       const body = JSON.stringify({
         service: 'conest-lan',
         version: 1,
         serverId: this.registry.serverId,
         wsPath: '/lan/ws',
+        ...advertised,
         tls: !!this.config.certFile,
         ...(this.fingerprint ? { certFingerprint: this.fingerprint } : {}),
       })
@@ -228,13 +247,11 @@ export class LanGatewayServer {
       voiceCallbacks?.onClose?.()
       voiceCallbacks = undefined
       if (!authenticatedId || !this.registry.hasVoiceSurface(authenticatedId)) return
-      const memberId = this.registry.voiceSurfaceMember(authenticatedId)
       const subscriber = this.voiceSubscriber
       if (subscriber) {
         const sendVoice = (payload: Record<string, unknown>) => generation === voiceGeneration && sendJson(payload)
         voiceCallbacks = subscriber({
           deviceId: authenticatedId,
-          memberId,
           sendVoiceState: state => { sendVoice({ type: 'voice_state', state }) },
           sendSubtitle: text => { sendVoice({ type: 'subtitle', text: text.slice(0, 256) }) },
           sendToolProgress: text => { sendVoice({ type: 'tool_progress', text: text.slice(0, 256) }) },
@@ -320,7 +337,7 @@ export class LanGatewayServer {
           ? (result as { tools: unknown[] }).tools
           : undefined
         if (tools) this.registry.reportDeviceTools(deviceId, tools, surfaces)
-      }).catch(() => { /* Pure voice or display devices without an MCP responder simply ignore `type: "mcp"`. */ })
+      }).catch(() => { /* Pure voice, vision, or display devices without an MCP responder simply ignore `type: "mcp"`. */ })
 
       this.voiceBindings.set(ws, bindVoice)
       bindVoice()
@@ -358,6 +375,7 @@ export class LanGatewayServer {
 
       const type = message.type
       if (type === 'auth') {
+        if (authenticatedId) return
         const token = typeof message.token === 'string' ? message.token.trim() : undefined
         const record = this.registry.authenticateInboundToken(token)
         if (!record) {
@@ -366,7 +384,7 @@ export class LanGatewayServer {
           return
         }
         const surfaces = Array.isArray(message.surfaces)
-          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice')
+          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice' || s === 'vision')
           : undefined
         activateDevice(record.id, record.displayName, surfaces)
         return
@@ -375,14 +393,14 @@ export class LanGatewayServer {
       if (type === 'pair_request') {
         if (authenticatedId) return
         cancelPairing?.()
-        const surfaces = Array.isArray(message.surfaces)
-          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice')
+        const surfaces: DeviceSurface[] = Array.isArray(message.surfaces)
+          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice' || s === 'vision' || s === 'pineacam')
           : ['voice' as const]
         try {
           const pairing = this.registry.requestPairing({
             name: typeof message.name === 'string' ? message.name : undefined,
             surfaces,
-            tools: message.tools,
+            tools: surfaces.includes('pineacam') ? [] : message.tools,
             onPaired: paired => {
               sendJson({
                 type: 'paired',
@@ -450,14 +468,6 @@ export class LanGatewayServer {
 
       if (type === 'interrupt') {
         voiceCallbacks?.onInterrupt?.()
-        return
-      }
-
-      if (type === 'utterance' && typeof message.text === 'string') {
-        voiceCallbacks?.onUtteranceText?.(
-          message.text,
-          typeof message.requestId === 'string' ? message.requestId : undefined,
-        )
       }
     })
 

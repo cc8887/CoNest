@@ -364,9 +364,17 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/tools/devices.ts` | Member-scoped device tools for routers and workers |
 | `src/app/devices/types.ts` | Device identity, access, capabilities and API shapes |
+| `src/app/devices/endpoints.ts` | Pluggable `LanHttpEndpoint` and `PortalMemberExtension` contracts decoupling transport from concrete device modules |
 | `src/app/devices/registry.ts` | Device pairing, mDNS peer tracking and host-side MCP authorization |
-| `src/app/devices/ws-gateway.ts` | Paired LAN WebSocket transport, MCP and independently switched voice callbacks |
+| `src/app/devices/ws-gateway.ts` | Paired LAN WebSocket transport, MCP, voice callbacks and pluggable HTTP endpoints |
+| `src/app/devices/harness-mcp.ts` | Device-authenticated Streamable HTTP MCP bridge and member-confirmed candidate drafts for O5 Harness |
+| `src/app/devices/event-ingress.ts` | Generic multi-type device/vision event ingress (`POST /lan/events`) with cross-event daily timelines |
+| `src/app/devices/formula-ingress.ts` | Specialized three-stage video formula monitor ingress mirrored into generic `DeviceEventIngress` |
 | `src/app/devices/http-mcp-driver.ts` | Client for external device MCP services over Streamable HTTP |
+| `src/app/surface-identity.ts` | Unified pre-interaction identity resolver (`member`, `public`, `denied`) across IM, portal, group, and LAN device surfaces |
+| `src/ingress/identity.ts` | Pure pre-interaction principal and capability boundary contract |
+| `src/ingress/surface.ts` | Pure HCI fast-reply surface contract (`text -> llm`, `voice -> full_duplex_voice`) and `SurfaceRegistry` |
+| `src/ingress/device-events.ts` | Pure generic device/vision event envelope, sanitization, and daily cross-event formatting |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
@@ -382,16 +390,18 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
 | `src/infra/text.ts` | Word counts and the chat message limit, `fill` and `sameName` |
+| `src/infra/time.ts` | Shared local-time formatting helpers independent of any specific Source |
 | `src/infra/health.ts` | The `HealthBoard`, every part's health entry, each claimed by its one writer |
 | `src/infra/lan-discovery.ts` | mDNS publication and discovery with a deterministic in-process network for tests |
 | `src/sources/kind.ts` | The `SourceKind` protocol |
 | `src/sources/registry.ts` | `SourceRegistry` |
-| `src/sources/voice.ts` | Private and shared-room session binding, voice configuration and source registration |
+| `src/sources/voice.ts` | Full-duplex voice terminal surface binding using unified pre-interaction identity |
 | `src/sources/voice/pcm.ts` | PCM16 framing and bounded voice activity detection |
-| `src/sources/voice/ambient.ts` | Room address gating, ephemeral speaker state and delegation to CoNest |
+| `src/sources/voice/ambient.ts` | Full-duplex voice turn loop supporting private member escalation and public guest pickup |
 | `src/sources/voice/live.ts` | GPT-Live primary WebSocket transport and paced PCM transfer |
 | `src/sources/voice/analysis.ts` | Bounded IPC from room sessions to the local acoustic process |
 | `src/sources/voice/sherpa-worker.ts` | Local speech recognition, speaker diarization and temporary speaker matching |
+| `src/sources/formula.ts` | Three-stage OpenBMB formula-making video funnel and conditional Pass-2 scoop auditor |
 | `src/sources/host.ts` | `SourceHost`, `SourceContext`, `Health`, `health` and the fixed health texts |
 | `src/sources/poll.ts` | What GitHub and Feishu polling share: `POLL_HORIZON_MS`, `polled`, `cursorAt`, and `pollThreads`, which keeps a failure on its Thread as `pollError` |
 | `src/sources/github.ts` | The GitHub kind and plugin entry, exported as `./github-watch`: a poll round of notifications, the pull requests of open Tickets with their CI, and subscribed Threads |
@@ -441,6 +451,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/weixin.ts` | Pinned Weixin accounts: independent polling, member message routing, atomic intake/cursor, original-account outbox and uncertain-send guards |
 | `src/sources/weixin-config.ts` | Validated member directory and account bindings shared by the Source, host and initializer |
 | `src/sources/personal.ts` | Authenticated personal-web task input and browser mailbox through the original Engine/outbox |
+| `src/sources/formula.ts` | Continuous video-stream formula-making detector and OpenBMB two-stage (`MiniCPM-V-4.7-1B` + `MiniCPM-V-4.7-35B-A3B`) scoop counter |
+| `src/app/devices/formula-ingress.ts` | Device-authenticated `/lan/stream/formula` ingress turning verified formula events into idempotent CoNest personal Triggers |
 | `src/app/weixin-setup.ts` | Initializes a fresh single-owner Store with GitHub/Feishu disabled, explicit Weixin admission and one worker; refuses existing databases |
 | `src/weixin-setup.ts` | Executable wrapper for the fresh Weixin Runtime setup command |
 | `src/m0/cli.ts` | Opt-in M0 commands for real model, QR login, private-message transport, local status and machine diagnostics; separate from the SuperAgent plugin |
@@ -511,7 +523,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/offline-proactive-private.spec.ts` | Private proactive reply, ticket, and schedule scenarios through the Runtime |
 | `tests/offline-im.spec.ts` | Feishu, Weixin and QQ transport substitutes driving real Source admission, private routing, replay and outbox replies |
 | `tests/lan-discovery.spec.ts` | LAN service identity, discovery, updates and withdrawal |
-| `tests/offline-lan-devices.spec.ts` | Device pairing and MCP, optional LAN startup recovery, hot voice switching, mock GPT-Live, and guest pickup and ticket recovery |
+| `tests/offline-lan-devices.spec.ts` | Device pairing and MCP, optional LAN startup recovery, hot voice switching, full-duplex GPT-Live for private and shared terminals, and guest pickup and ticket recovery |
+| `tests/offline-harness-mcp.spec.ts` | O5 Harness Streamable HTTP MCP protocol, device auth, candidate revision fencing, member confirmation and tenant isolation |
+| `tests/offline-formula-source.spec.ts` | Continuous formula video-stream detection, OpenBMB funnel state machine, `/lan/stream/formula` device auth, tenant isolation and idempotent CoNest Trigger intake |
+| `tests/offline-interaction-surface.spec.ts` | HCI fast-reply surface modality invariants, unified pre-interaction identity (`member`, `public`, `denied`), full-duplex private chitchat/delegation, and live `/lan/mcp` auth |
+| `tests/offline-device-events.spec.ts` | Generic multi-type device/vision event ingress (`POST /lan/events`), cross-event daily timelines, subscriber/tenant isolation, and formula timeline mirroring |
 | `tests/offline-private-turns.spec.ts` | Private-chat collection, correction, revision fencing and replay through the Runtime and SQLite |
 | `tests/group-identity.spec.ts` | Live Feishu group sender matching for ten same-named members, identity proof, scope checks and revocation |
 | `tests/group-address.spec.ts` | Feishu group recipient priority, concurrent delivery, semantic silence, and direct replies through the Runtime |

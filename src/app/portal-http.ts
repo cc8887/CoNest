@@ -11,6 +11,7 @@ import type { GroupIdentity } from './group-identity.ts'
 import type { FollowUpAuthorization } from './follow-up-authorization.ts'
 import type { PerformanceView, PerformanceWindow } from './performance-types.ts'
 import type { DeviceRegistry } from './devices/registry.ts'
+import type { PortalMemberExtension } from './devices/endpoints.ts'
 import { DeviceAccessPolicySchema } from './devices/types.ts'
 import type { VoiceGuests } from './voice-guests.ts'
 import type { OperatorDevicesView } from './portal-types.ts'
@@ -158,7 +159,8 @@ export class PortalServer {
   private server?: Server
   private publicOrigin?: string
   constructor(private readonly portal: Portal, private readonly config: NonNullable<Machine['portal']>, private readonly groupIdentity?: GroupIdentity,
-    private readonly followUpAuthorization?: FollowUpAuthorization, private readonly devices?: DeviceRegistry, private readonly guests?: VoiceGuests) {}
+    private readonly followUpAuthorization?: FollowUpAuthorization, private readonly devices?: DeviceRegistry, private readonly guests?: VoiceGuests,
+    private readonly extensions: readonly PortalMemberExtension[] = []) {}
   get origin(): string | undefined { return this.publicOrigin }
   async start(): Promise<void> {
     const { host, port, origin, certFile, keyFile } = this.config
@@ -222,8 +224,28 @@ export class PortalServer {
         respond(res, 200, this.groupIdentity.confirm(id, token!)); return
       }
     }
+    if (method && action) {
+      for (const extension of this.extensions) {
+        if (await extension.handle({
+          memberId: id,
+          method,
+          action,
+          parts,
+          url,
+          req,
+          res,
+          readJson: maxBytes => body(req, maxBytes),
+          sendJson: (status, payload) => respond(res, status, payload),
+        })) return
+      }
+    }
     if (method === 'POST' && action === 'tasks' && parts.length === 4) {
-      const value = z.object({ requestId: z.string().min(1).max(100), text: z.string().trim().min(1).max(8000), ticketId: z.string().optional() }).strict().parse(await body(req, 32768))
+      const reserved = this.extensions.flatMap(ext => ext.reservedTaskPrefixes ?? [])
+      const value = z.object({
+        requestId: z.string().min(1).max(100).refine(v => !reserved.some(prefix => v.startsWith(prefix))),
+        text: z.string().trim().min(1).max(8000),
+        ticketId: z.string().optional(),
+      }).strict().parse(await body(req, 32768))
       this.portal.submit(id, value.requestId, value.text, value.ticketId); respond(res, 202, { queued: true }); return
     }
     if (method === 'GET' && action === 'state' && parts.length === 4) {
