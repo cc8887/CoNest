@@ -1,11 +1,11 @@
 # 松果 CAM · O5 Harness 与 CoNest 集成说明
 
-2026-12-22 · MaixCAM2 · `modelbest-suite 1.1.13`（`o5-harness-rs`）· [CoNest 独立客户端记录](pineacam-live.md) · [方案评估](pineacam-evaluation.md)
+2026-12-22 · MaixCAM2 · `modelbest-suite 1.1.13`（`o5-harness-rs`）· [局域网设备架构](lan-devices.md) · [ADR 0002](../adr/0002-interaction-surface-and-identity.md)
 
 ## 1. 架构分工
 
 - **板端前台（O5 Harness `1.1.13`）**：运行官方闭源 Rust 程序 `/maixapp/modelbest/current/apps/map_omni_cam2/o5-harness-rs`，使用板端原生硬件参考链路（`echoMode: "swref_axfixed"`、`outputVolume: 14`、`o5-hwref-capture` / `o5-axera-capture`）直连 MAP `minicpm-o5-realtime`（协议 v5）处理实时语音、视频、回声消除与打断。
-- **CoNest 局域网 MCP 桥接（[harness-mcp.ts](../../src/app/devices/harness-mcp.ts)）**：暴露受限、按设备鉴权的 **Streamable HTTP MCP** 入口（`POST /lan/mcp`，兼容 `o5-harness-rs` 的 `protocolVersion: 2025-06-18` 与 `Mcp-Session-Id`）及直接 JSON 工具入口（`POST /lan/tools/<name>`），与 [LanGatewayServer](../../src/app/devices/ws-gateway.ts)、[PortalServer](../../src/app/portal-http.ts) 及 [Runtime](../../src/app/runtime.ts) 统一集成，同时提供独立 Wi-Fi 桥接脚本 [o5-harness-bridge.mjs](../../scripts/o5-harness-bridge.mjs)（`pnpm pineacam:harness`）与原 `CoNest 对话 0.7.1` 共存。
+- **CoNest 局域网 MCP 桥接（[harness-mcp.ts](../../src/app/devices/harness-mcp.ts)）**：暴露受限、按设备鉴权的 **Streamable HTTP MCP** 入口（`POST /lan/mcp`，兼容 `o5-harness-rs` 的 `protocolVersion: 2025-06-18` 与 `Mcp-Session-Id`）及直接 JSON 工具入口（`POST /lan/tools/<name>`），通过可插拔 [endpoints.ts](../../src/app/devices/endpoints.ts) 契约挂载至 [LanGatewayServer](../../src/app/devices/ws-gateway.ts)、[PortalServer](../../src/app/portal-http.ts) 及 [Runtime](../../src/app/runtime.ts)，同时提供独立 Wi-Fi 桥接脚本 [o5-harness-bridge.mjs](../../scripts/o5-harness-bridge.mjs)（`pnpm pineacam:harness`）。
 
 ## 2. 安全边界与开放工具
 

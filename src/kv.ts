@@ -6,7 +6,6 @@ import type { PromptVersion } from './app/prompts.ts'
 import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
 import type { Retry } from './sources/github.ts'
-import type { CamReceipt } from './app/cam-drafts.ts'
 import type { BindingRecord, PortalAccess, PortalInvite } from './app/portal.ts'
 import type { FeishuMemberBinding, FeishuPairing, GroupMatch, GroupScheduleOrigin } from './app/group-identity.ts'
 import type { Schedule } from './app/schedules.ts'
@@ -30,8 +29,6 @@ export function family<V, A extends unknown[] = [string]>(prefix: string, format
 }
 
 export const KV = {
-  /** Confirmed camera request IDs, only readable by the authenticated owner. */
-  camReceipt: family<CamReceipt>('cam-receipt:'),
   /** Store: current database schema version. */
   store: { schema: record<number>('schema') },
   /** Settings: current revision, per-block revision, and saved settings snapshots (including the current one). */

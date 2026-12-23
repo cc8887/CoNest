@@ -7,20 +7,23 @@
  * native CoNest personal Triggers/Tickets in the single SQLite Store.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { z } from 'zod'
 import { latestReport, ticketStage } from '../../core/index.ts'
 import {
   formatDeviceEventTriggerText,
+  isValidEventTypeSlug,
   parseDeviceEvent,
   type DeviceEventDailyContext,
   type DeviceEventEnvelope,
 } from '../../ingress/device-events.ts'
 import type { SurfacePrincipal } from '../../ingress/identity.ts'
+import { formatLocalTime } from '../../infra/time.ts'
 import { KV } from '../../kv.ts'
-import { formatLocalTime } from '../../sources/formula.ts'
 import { personalTrigger } from '../../sources/personal.ts'
 import type { Portal } from '../portal.ts'
 import type { Store } from '../store.ts'
 import type { SurfaceIdentityResolver } from '../surface-identity.ts'
+import type { LanHttpEndpoint, PortalMemberExtension } from './endpoints.ts'
 import type { DeviceRegistry } from './registry.ts'
 import type { LanDeviceRecord } from './types.ts'
 
@@ -367,6 +370,51 @@ export class DeviceEventIngress {
       totalEvents: all.length,
       ...(enriched[0] ? { latest: enriched[0] } : {}),
       events: enriched,
+    }
+  }
+
+  /** Expose `/lan/events` and `/lan/events/:eventType` as a decoupled `LanHttpEndpoint`. */
+  lanEndpoint(): LanHttpEndpoint {
+    return {
+      name: 'device-events',
+      info: () => ({ eventPath: '/lan/events' }),
+      handle: async (req, res, url) => {
+        if (url.pathname === '/lan/events') {
+          await this.handleEventHttp(req, res)
+          return true
+        }
+        if (url.pathname.startsWith('/lan/events/')) {
+          const eventType = url.pathname.slice('/lan/events/'.length)
+          if (isValidEventTypeSlug(eventType)) {
+            await this.handleEventHttp(req, res, eventType)
+            return true
+          }
+        }
+        return false
+      },
+    }
+  }
+
+  /** Expose `/t/<memberId>/api/events` as a decoupled `PortalMemberExtension`. */
+  portalExtension(): PortalMemberExtension {
+    const querySchema = z.object({
+      type: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
+      category: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
+      limit: z.coerce.number().int().min(1).max(100).optional(),
+    })
+    return {
+      name: 'device-events',
+      reservedTaskPrefixes: ['event:'],
+      handle: ({ memberId, method, action, parts, url, sendJson }) => {
+        if (action !== 'events' || method !== 'GET' || parts.length !== 4) return false
+        const query = querySchema.parse(Object.fromEntries(url.searchParams))
+        sendJson(200, this.memberSummary(memberId, {
+          ...(query.type ? { eventType: query.type } : {}),
+          ...(query.category ? { category: query.category } : {}),
+          ...(query.limit ? { limit: query.limit } : {}),
+        }))
+        return true
+      },
     }
   }
 }

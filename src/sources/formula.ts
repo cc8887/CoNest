@@ -10,6 +10,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { z } from 'zod'
+import { formatLocalTime } from '../infra/time.ts'
+
+export { formatLocalTime }
 
 export const DEFAULT_GRAMS_PER_SCOOP = 30
 
@@ -388,21 +391,6 @@ export function configuredOpenBmbFormulaProvider(): FormulaVisionProvider | unde
   if (!file || !existsSync(file)) return undefined
   const key = readFileSync(file, 'utf8').trim()
   return key ? createOpenBmbFormulaProvider({ apiKey: key }) : undefined
-}
-
-/** Format epoch milliseconds into readable local `YYYY-MM-DD HH:mm` (honoring optional IANA timeZone). */
-export function formatLocalTime(ms: number, timeZone?: string): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    ...(timeZone ? { timeZone } : {}),
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(ms))
-  const get = (t: string) => parts.find(p => p.type === t)?.value ?? '00'
-  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`
 }
 
 export interface FormulaDailyContext {

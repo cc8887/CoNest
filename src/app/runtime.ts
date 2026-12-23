@@ -72,7 +72,6 @@ import { DeviceEventIngress } from './devices/event-ingress.ts'
 import { configuredOpenBmbFormulaProvider, type FormulaVisionProvider } from '../sources/formula.ts'
 import type { HttpMcpDriver } from './devices/http-mcp-driver.ts'
 import { LanGatewayServer } from './devices/ws-gateway.ts'
-import { configuredPineacam } from '../sources/voice/map-camera.ts'
 import { VoiceConfigSchema, VoiceSurface, type VoiceConfig } from '../sources/voice.ts'
 import { VoiceGuests } from './voice-guests.ts'
 import { SurfaceIdentityResolver } from './surface-identity.ts'
@@ -398,6 +397,7 @@ export class Runtime extends Service implements SourceHost {
       const formulaIngress = this.formulaIngress = new FormulaIngress({
         store,
         devices,
+        identity: surfaceIdentity,
         portal: this.portal,
         deviceEvents,
         provider: adapters.formulaProvider ?? configuredOpenBmbFormulaProvider(),
@@ -405,9 +405,12 @@ export class Runtime extends Service implements SourceHost {
         onError: error => report(error),
       })
       this.disposers.push(() => { formulaIngress.dispose() })
+      // Register specialized `/lan/events/formula` before generic `/lan/events/:eventType` so legacy formula payloads keep matching first.
+      const lanEndpoints = [harnessMcp.lanEndpoint(), formulaIngress.lanEndpoint(), deviceEvents.lanEndpoint()]
+      const portalExtensions = [harnessMcp.portalExtension(), formulaIngress.portalExtension(), deviceEvents.portalExtension()]
       if (machine.portal) {
         this.disposers.push(sources.register(personalKind(id => !!WeixinConfigSchema.parse(store.settings().sources.weixin?.config ?? {}).members?.some(member => member.id === id && member.status === 'active'))))
-        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests, harnessMcp, formulaIngress, deviceEvents)
+        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests, portalExtensions)
       }
       const voice = this.voiceSurface = new VoiceSurface({
         store, members, devices, identity: surfaceIdentity, guests, lifetime: this.lifetime,
@@ -440,10 +443,7 @@ export class Runtime extends Service implements SourceHost {
         this.lanGateway = new LanGatewayServer(devices, machine.lan, {
           discovery: lanDiscovery,
           health: this.lanHealth,
-          pineacam: machine.lan.certFile ? configuredPineacam() : undefined,
-          harnessMcp,
-          deviceEvents,
-          formulaIngress,
+          httpEndpoints: lanEndpoints,
         })
         this.disposers.push(this.lanGateway.subscribeVoice(voice.attachSession))
       }

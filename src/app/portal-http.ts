@@ -11,9 +11,7 @@ import type { GroupIdentity } from './group-identity.ts'
 import type { FollowUpAuthorization } from './follow-up-authorization.ts'
 import type { PerformanceView, PerformanceWindow } from './performance-types.ts'
 import type { DeviceRegistry } from './devices/registry.ts'
-import type { HarnessMcpBridge } from './devices/harness-mcp.ts'
-import type { FormulaIngress } from './devices/formula-ingress.ts'
-import type { DeviceEventIngress } from './devices/event-ingress.ts'
+import type { PortalMemberExtension } from './devices/endpoints.ts'
 import { DeviceAccessPolicySchema } from './devices/types.ts'
 import type { VoiceGuests } from './voice-guests.ts'
 import type { OperatorDevicesView } from './portal-types.ts'
@@ -162,7 +160,7 @@ export class PortalServer {
   private publicOrigin?: string
   constructor(private readonly portal: Portal, private readonly config: NonNullable<Machine['portal']>, private readonly groupIdentity?: GroupIdentity,
     private readonly followUpAuthorization?: FollowUpAuthorization, private readonly devices?: DeviceRegistry, private readonly guests?: VoiceGuests,
-    private readonly harness?: HarnessMcpBridge, private readonly formula?: FormulaIngress, private readonly deviceEvents?: DeviceEventIngress) {}
+    private readonly extensions: readonly PortalMemberExtension[] = []) {}
   get origin(): string | undefined { return this.publicOrigin }
   async start(): Promise<void> {
     const { host, port, origin, certFile, keyFile } = this.config
@@ -226,45 +224,28 @@ export class PortalServer {
         respond(res, 200, this.groupIdentity.confirm(id, token!)); return
       }
     }
-    if (action === 'harness' && this.harness) {
-      if (parts.length === 5 && parts[4] === 'drafts' && method === 'GET') {
-        respond(res, 200, { drafts: this.harness.listDraftsForMember(id) }); return
-      }
-      if (parts.length === 7 && parts[4] === 'drafts' && parts[6] === 'confirm' && method === 'POST') {
-        const deviceId = idFrom(parts[5])
-        const receipt = this.harness.confirmDraft(id, deviceId, await body(req))
-        if (!receipt) throw new PortalError(409, '候选草稿不存在、已更新、已过期或无权确认')
-        respond(res, 200, { receipt }); return
-      }
-      if (parts.length === 7 && parts[4] === 'drafts' && parts[6] === 'dismiss' && method === 'POST') {
-        const deviceId = idFrom(parts[5])
-        const input = z.object({ draftId: z.string().uuid().optional(), revision: z.number().int().positive().optional() }).strict().parse(await body(req))
-        if (!this.harness.dismissDraft(id, deviceId, input)) {
-          throw new PortalError(409, '候选草稿不存在、已更新或无权操作')
-        }
-        respond(res, 200, { ok: true }); return
-      }
-    }
-    if (action === 'events' && this.deviceEvents && method === 'GET' && parts.length === 4) {
-      const query = z.object({
-        type: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
-        category: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
-        limit: z.coerce.number().int().min(1).max(100).optional(),
-      }).parse(Object.fromEntries(url.searchParams))
-      respond(res, 200, this.deviceEvents.memberSummary(id, {
-        ...(query.type ? { eventType: query.type } : {}),
-        ...(query.category ? { category: query.category } : {}),
-        ...(query.limit ? { limit: query.limit } : {}),
-      }))
-      return
-    }
-    if (action === 'formula' && this.formula) {
-      if (parts.length === 5 && parts[4] === 'summary' && method === 'GET') {
-        respond(res, 200, this.formula.memberSummary(id)); return
+    if (method && action) {
+      for (const extension of this.extensions) {
+        if (await extension.handle({
+          memberId: id,
+          method,
+          action,
+          parts,
+          url,
+          req,
+          res,
+          readJson: maxBytes => body(req, maxBytes),
+          sendJson: (status, payload) => respond(res, status, payload),
+        })) return
       }
     }
     if (method === 'POST' && action === 'tasks' && parts.length === 4) {
-      const value = z.object({ requestId: z.string().min(1).max(100).refine(v => !v.startsWith('cam:') && !v.startsWith('harness:') && !v.startsWith('formula:') && !v.startsWith('event:')), text: z.string().trim().min(1).max(8000), ticketId: z.string().optional() }).strict().parse(await body(req, 32768))
+      const reserved = this.extensions.flatMap(ext => ext.reservedTaskPrefixes ?? [])
+      const value = z.object({
+        requestId: z.string().min(1).max(100).refine(v => !reserved.some(prefix => v.startsWith(prefix))),
+        text: z.string().trim().min(1).max(8000),
+        ticketId: z.string().optional(),
+      }).strict().parse(await body(req, 32768))
       this.portal.submit(id, value.requestId, value.text, value.ticketId); respond(res, 202, { queued: true }); return
     }
     if (method === 'GET' && action === 'state' && parts.length === 4) {

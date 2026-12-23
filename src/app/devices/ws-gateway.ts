@@ -1,10 +1,12 @@
 /**
- * Standalone LAN HTTP/HTTPS + WebSocket gateway (`/lan/ws` & `/lan/info`).
- * Keeps DSH management (`:3088`) strictly loopback-isolated while multiplexing:
+ * Standalone LAN HTTP/HTTPS + WebSocket gateway (`/lan/ws`, `/lan/info`, and pluggable `LanHttpEndpoint`s).
+ * Keeps DSH management (`:3088`) strictly loopback-isolated while remaining completely decoupled from
+ * concrete business endpoints (such as O5 Harness MCP, generic vision events, or specialized analyzers):
  *   1. mDNS advertisement (`_conest._tcp.local.`) via `LanDiscovery`
  *   2. 6-digit device pairing & bearer-token authentication via `DeviceRegistry`
  *   3. Device-side MCP JSON-RPC 2.0 (`type: "mcp"`, `tools/list` & `tools/call`) over WebSocket
- *   4. Decoupled binary audio / control stream forwarding to optional surface subscribers (such as `VoiceSurface`)
+ *   4. Decoupled binary audio / control stream forwarding to optional voice surface subscribers
+ *   5. Pluggable HTTP endpoints registered via `LanHttpEndpoint[]`
  */
 import { X509Certificate, createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -14,13 +16,9 @@ import { isIP } from 'node:net'
 import { WebSocket, WebSocketServer } from 'ws'
 import type { LanDiscovery } from '../../infra/lan-discovery.ts'
 import type { HealthEntry } from '../../infra/health.ts'
+import type { LanHttpEndpoint } from './endpoints.ts'
 import type { DeviceRegistry, InboundDeviceConnection } from './registry.ts'
 import type { DeviceSurface } from './types.ts'
-import type { CamSession, PineacamGateway } from './pineacam.ts'
-import type { HarnessMcpBridge } from './harness-mcp.ts'
-import type { FormulaIngress } from './formula-ingress.ts'
-import type { DeviceEventIngress } from './event-ingress.ts'
-import { isValidEventTypeSlug } from '../../ingress/device-events.ts'
 
 export interface LanGatewayConfig {
   readonly host: string
@@ -80,7 +78,7 @@ function certFingerprintHex(certPem: Buffer): string | undefined {
   }
 }
 
-/** Runs the paired LAN WebSocket transport and binds its audio surface independently of MCP. */
+/** Runs the paired LAN WebSocket transport, mDNS advertisement, and pluggable HTTP endpoints. */
 export class LanGatewayServer {
   private server?: Server
   private wss?: WebSocketServer
@@ -98,12 +96,7 @@ export class LanGatewayServer {
       discovery?: LanDiscovery
       health?: HealthEntry
       rpcTimeoutMs?: number
-      pineacam?: PineacamGateway
-      harnessMcp?: HarnessMcpBridge
-      formulaIngress?: FormulaIngress
-      deviceEvents?: DeviceEventIngress
-      /** Dedicated USB listener for an existing camera. No pairing or other device profiles. */
-      pairedPineacamOnly?: boolean
+      httpEndpoints?: readonly LanHttpEndpoint[]
     } = {},
   ) {}
 
@@ -142,7 +135,14 @@ export class LanGatewayServer {
     const key = keyFile ? readFileSync(keyFile) : undefined
     this.fingerprint = cert ? certFingerprintHex(cert) : undefined
 
-    const onHttp = (req: IncomingMessage, res: ServerResponse) => { this.handleHttp(req, res) }
+    const onHttp = (req: IncomingMessage, res: ServerResponse) => {
+      void this.handleHttp(req, res).catch(() => {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(JSON.stringify({ error: 'Internal Server Error' }))
+        }
+      })
+    }
     const server = this.server = cert && key ? createHttpsServer({ cert, key }, onHttp) : createServer(onHttp)
     server.requestTimeout = 50_000
     server.headersTimeout = 10_000
@@ -196,59 +196,24 @@ export class LanGatewayServer {
     })
   }
 
-  private handleHttp(req: IncomingMessage, res: ServerResponse): void {
+  private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
-    if (this.options.harnessMcp && url.pathname === '/lan/mcp') {
-      void this.options.harnessMcp.handleMcpHttp(req, res)
-      return
-    }
-    if (this.options.harnessMcp && url.pathname.startsWith('/lan/tools/')) {
-      const toolName = url.pathname.slice('/lan/tools/'.length)
-      if (/^[A-Za-z0-9._-]{1,64}$/.test(toolName)) {
-        void this.options.harnessMcp.handleDirectToolHttp(req, res, toolName)
-        return
-      }
-    }
-    if (this.options.formulaIngress && url.pathname === '/lan/stream/formula') {
-      void this.options.formulaIngress.handleFrameHttp(req, res)
-      return
-    }
-    if (this.options.formulaIngress && url.pathname === '/lan/stream/formula/flush') {
-      void this.options.formulaIngress.handleFlushHttp(req, res)
-      return
-    }
-    if (this.options.formulaIngress && url.pathname === '/lan/events/formula') {
-      void this.options.formulaIngress.handleEventHttp(req, res)
-      return
-    }
-    if (this.options.deviceEvents && url.pathname === '/lan/events') {
-      void this.options.deviceEvents.handleEventHttp(req, res)
-      return
-    }
-    if (this.options.deviceEvents && url.pathname.startsWith('/lan/events/')) {
-      const eventType = url.pathname.slice('/lan/events/'.length)
-      if (isValidEventTypeSlug(eventType)) {
-        void this.options.deviceEvents.handleEventHttp(req, res, eventType)
-        return
-      }
-    }
-    if (this.options.pineacam && this.config.certFile && req.method === 'POST' && req.url === '/lan/frames') {
-      void this.options.pineacam.upload(req, res, () => {
-        const record = this.registry.authenticateInboundToken(extractBearer(req))
-        return record?.surfaces.includes('pineacam') ? record.id : undefined
-      })
-      return
+    for (const endpoint of this.options.httpEndpoints ?? []) {
+      if (await endpoint.handle(req, res, url)) return
     }
     if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/lan/info') {
+      const advertised: Record<string, string | boolean> = {}
+      for (const endpoint of this.options.httpEndpoints ?? []) {
+        for (const [k, v] of Object.entries(endpoint.info?.() ?? {})) {
+          if (v !== undefined) advertised[k] = v
+        }
+      }
       const body = JSON.stringify({
         service: 'conest-lan',
         version: 1,
         serverId: this.registry.serverId,
         wsPath: '/lan/ws',
-        ...(this.options.harnessMcp ? { mcpPath: '/lan/mcp' } : {}),
-        ...(this.options.deviceEvents ? { eventPath: '/lan/events' } : {}),
-        ...(this.options.formulaIngress?.enabled ? { formulaStreamPath: '/lan/stream/formula' } : {}),
-        ...(this.options.formulaIngress ? { formulaEventPath: '/lan/events/formula' } : {}),
+        ...advertised,
         tls: !!this.config.certFile,
         ...(this.fingerprint ? { certFingerprint: this.fingerprint } : {}),
       })
@@ -261,18 +226,7 @@ export class LanGatewayServer {
   }
 
   private handleSocket(ws: WebSocket, req: IncomingMessage): void {
-    const cam = req.headers['x-conest-profile'] === 'pineacam-v1'
-    if (this.options.pairedPineacamOnly && (!cam || !extractBearer(req))) {
-      ws.close(4401, 'Paired camera required')
-      return
-    }
-    if (cam && (!this.config.certFile || !this.options.pineacam)) {
-      ws.send(JSON.stringify({ type: 'av.error', code: 'unavailable' }))
-      ws.close(4403, 'CAM disabled')
-      return
-    }
     this.sockets.add(ws)
-    let camera: CamSession | undefined
     let authenticatedId: string | undefined
     let detachRegistry: (() => void) | undefined
     let cancelPairing: (() => void) | undefined
@@ -357,10 +311,6 @@ export class LanGatewayServer {
     }
 
     const activateDevice = (deviceId: string, displayName: string, surfaces?: readonly DeviceSurface[]) => {
-      if (!!surfaces?.includes('pineacam') !== cam) {
-        ws.close(4403, 'Wrong device profile')
-        return
-      }
       cancelPairing?.()
       cancelPairing = undefined
       detachRegistry?.()
@@ -372,7 +322,6 @@ export class LanGatewayServer {
           return await sendMcpRequest('tools/call', 'tools/call', { name, arguments: args }, signal)
         },
         close: (reason = 'session closed') => {
-          camera?.stop()
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
             ws.close(4401, reason.slice(0, 100))
           }
@@ -380,13 +329,6 @@ export class LanGatewayServer {
       }
       detachRegistry = this.registry.attachInboundConnection(deviceId, inboundConn)
       sendJson({ type: 'auth_ok', deviceId, displayName, serverId: this.registry.serverId })
-      if (cam) {
-        camera = this.options.pineacam!.attach(deviceId, ws, () => {
-          this.registry.enforceActiveOwners()
-          return authenticatedId === deviceId && ws.readyState === WebSocket.OPEN
-        })
-        return
-      }
 
       // Query device-side MCP tools catalog (`tools/list`), matching xiaozhi-esp32 / standard MCP over WebSocket.
       void sendMcpRequest('tools/list', 'tools/list', {}).then(result => {
@@ -395,7 +337,7 @@ export class LanGatewayServer {
           ? (result as { tools: unknown[] }).tools
           : undefined
         if (tools) this.registry.reportDeviceTools(deviceId, tools, surfaces)
-      }).catch(() => { /* Pure voice or display devices without an MCP responder simply ignore `type: "mcp"`. */ })
+      }).catch(() => { /* Pure voice, vision, or display devices without an MCP responder simply ignore `type: "mcp"`. */ })
 
       this.voiceBindings.set(ws, bindVoice)
       bindVoice()
@@ -416,10 +358,6 @@ export class LanGatewayServer {
 
     ws.on('message', (data, isBinary) => {
       if (isBinary) {
-        if (camera) {
-          camera.pcm(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer))
-          return
-        }
         if (!authenticatedId || !voiceCallbacks?.onPcmFrame) return
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
         if (buf.byteLength === 0 || buf.byteLength > MAX_PCM_FRAME_BYTES || buf.byteLength % 2 !== 0) return
@@ -436,12 +374,11 @@ export class LanGatewayServer {
       } catch { return }
 
       const type = message.type
-      if (camera) { camera.control(message); return }
       if (type === 'auth') {
-        if (cam || authenticatedId) return
+        if (authenticatedId) return
         const token = typeof message.token === 'string' ? message.token.trim() : undefined
         const record = this.registry.authenticateInboundToken(token)
-        if (!record || record.surfaces.includes('pineacam')) {
+        if (!record) {
           sendJson({ type: 'auth_error', reason: 'invalid_or_revoked_token', serverId: this.registry.serverId })
           ws.close(4401, 'Unauthorized device token')
           return
@@ -456,14 +393,14 @@ export class LanGatewayServer {
       if (type === 'pair_request') {
         if (authenticatedId) return
         cancelPairing?.()
-        const surfaces: DeviceSurface[] = cam ? ['pineacam'] : Array.isArray(message.surfaces)
-          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice' || s === 'vision')
+        const surfaces: DeviceSurface[] = Array.isArray(message.surfaces)
+          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice' || s === 'vision' || s === 'pineacam')
           : ['voice' as const]
         try {
           const pairing = this.registry.requestPairing({
             name: typeof message.name === 'string' ? message.name : undefined,
             surfaces,
-            tools: cam ? [] : message.tools,
+            tools: surfaces.includes('pineacam') ? [] : message.tools,
             onPaired: paired => {
               sendJson({
                 type: 'paired',
@@ -535,7 +472,6 @@ export class LanGatewayServer {
     })
 
     const cleanup = () => {
-      camera?.stop()
       this.sockets.delete(ws)
       this.voiceBindings.delete(ws)
       voiceGeneration++

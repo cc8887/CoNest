@@ -8,7 +8,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { formatLocalTime } from '../sources/formula.ts'
+import { formatLocalTime } from '../infra/time.ts'
 
 export type DeviceEventConfidence = 'high' | 'medium' | 'low'
 

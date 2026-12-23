@@ -18,8 +18,10 @@ import { principalCapabilities, type SurfacePrincipal } from '../../ingress/iden
 import type { SurfaceDescriptor } from '../../ingress/surface.ts'
 import { personalTrigger } from '../../sources/personal.ts'
 import type { Portal } from '../portal.ts'
+import { PortalError } from '../portal.ts'
 import type { Store } from '../store.ts'
 import type { SurfaceIdentityResolver } from '../surface-identity.ts'
+import type { LanHttpEndpoint, PortalMemberExtension } from './endpoints.ts'
 import type { DeviceRegistry } from './registry.ts'
 import type { LanDeviceRecord } from './types.ts'
 
@@ -1002,5 +1004,64 @@ export class HarnessMcpBridge {
     })
     if (receipt) this.observe?.({ event: 'draft_confirmed', ok: true })
     return receipt
+  }
+
+  /** Expose `/lan/mcp` and `/lan/tools/*` as a decoupled `LanHttpEndpoint`. */
+  lanEndpoint(): LanHttpEndpoint {
+    return {
+      name: 'harness-mcp',
+      info: () => ({ mcpPath: '/lan/mcp' }),
+      handle: async (req, res, url) => {
+        if (url.pathname === '/lan/mcp') {
+          await this.handleMcpHttp(req, res)
+          return true
+        }
+        if (url.pathname.startsWith('/lan/tools/')) {
+          const toolName = url.pathname.slice('/lan/tools/'.length)
+          if (/^[A-Za-z0-9._-]{1,64}$/.test(toolName)) {
+            await this.handleDirectToolHttp(req, res, toolName)
+            return true
+          }
+        }
+        return false
+      },
+    }
+  }
+
+  /** Expose `/t/<memberId>/api/harness/*` as a decoupled `PortalMemberExtension`. */
+  portalExtension(): PortalMemberExtension {
+    const safeId = /^[A-Za-z0-9_-]{1,80}$/
+    const idFrom = (value: string | undefined) => {
+      if (!value || !safeId.test(value)) throw new PortalError(404, '页面不存在')
+      return value
+    }
+    return {
+      name: 'harness-drafts',
+      reservedTaskPrefixes: ['harness:'],
+      handle: async ({ memberId, method, action, parts, readJson, sendJson }) => {
+        if (action !== 'harness') return false
+        if (parts.length === 5 && parts[4] === 'drafts' && method === 'GET') {
+          sendJson(200, { drafts: this.listDraftsForMember(memberId) })
+          return true
+        }
+        if (parts.length === 7 && parts[4] === 'drafts' && parts[6] === 'confirm' && method === 'POST') {
+          const deviceId = idFrom(parts[5])
+          const receipt = this.confirmDraft(memberId, deviceId, await readJson())
+          if (!receipt) throw new PortalError(409, '候选草稿不存在、已更新、已过期或无权确认')
+          sendJson(200, { receipt })
+          return true
+        }
+        if (parts.length === 7 && parts[4] === 'drafts' && parts[6] === 'dismiss' && method === 'POST') {
+          const deviceId = idFrom(parts[5])
+          const input = z.object({ draftId: z.string().uuid().optional(), revision: z.number().int().positive().optional() }).strict().parse(await readJson())
+          if (!this.dismissDraft(memberId, deviceId, input)) {
+            throw new PortalError(409, '候选草稿不存在、已更新或无权操作')
+          }
+          sendJson(200, { ok: true })
+          return true
+        }
+        return false
+      },
+    }
   }
 }

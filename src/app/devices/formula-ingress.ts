@@ -8,13 +8,14 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { latestReport, ticketStage } from '../../core/index.ts'
+import type { SurfacePrincipal } from '../../ingress/identity.ts'
+import { formatLocalTime } from '../../infra/time.ts'
 import { KV } from '../../kv.ts'
 import { personalTrigger } from '../../sources/personal.ts'
 import {
   DEFAULT_GRAMS_PER_SCOOP,
   FormulaStreamSession,
   formatFormulaTriggerText,
-  formatLocalTime,
   parseAutonomousFormulaEvent,
   type FormulaDailyContext,
   type FormulaEvent,
@@ -23,6 +24,8 @@ import {
 } from '../../sources/formula.ts'
 import type { Portal } from '../portal.ts'
 import type { Store } from '../store.ts'
+import type { SurfaceIdentityResolver } from '../surface-identity.ts'
+import type { LanHttpEndpoint, PortalMemberExtension } from './endpoints.ts'
 import type { DeviceEventIngress } from './event-ingress.ts'
 import type { DeviceRegistry } from './registry.ts'
 import type { LanDeviceRecord } from './types.ts'
@@ -52,6 +55,7 @@ export interface FormulaMemberSummary {
 export interface FormulaIngressOptions {
   readonly store: Store
   readonly devices: DeviceRegistry
+  readonly identity?: Pick<SurfaceIdentityResolver, 'resolveDeviceToken' | 'resolveDeviceRecord'>
   readonly portal?: Pick<Portal, 'submit'>
   readonly deviceEvents?: Pick<DeviceEventIngress, 'recordMirroredEvent'>
   readonly provider?: FormulaVisionProvider
@@ -102,6 +106,7 @@ function isJpeg(buf: Buffer): boolean {
 export class FormulaIngress {
   private readonly store: Store
   private readonly devices: DeviceRegistry
+  private readonly identity?: Pick<SurfaceIdentityResolver, 'resolveDeviceToken' | 'resolveDeviceRecord'>
   private readonly portal?: Pick<Portal, 'submit'>
   private readonly deviceEvents?: Pick<DeviceEventIngress, 'recordMirroredEvent'>
   private readonly provider?: FormulaVisionProvider
@@ -114,6 +119,7 @@ export class FormulaIngress {
   constructor(options: FormulaIngressOptions) {
     this.store = options.store
     this.devices = options.devices
+    this.identity = options.identity
     this.portal = options.portal
     this.deviceEvents = options.deviceEvents
     this.provider = options.provider
@@ -127,9 +133,21 @@ export class FormulaIngress {
     return !!this.provider
   }
 
-  private authenticate(req: IncomingMessage): { ok: true; device: LanDeviceRecord } | { ok: false; status: number } {
+  private authenticate(req: IncomingMessage): { ok: true; device: LanDeviceRecord; principal?: SurfacePrincipal } | { ok: false; status: number } {
     const token = extractBearer(req)
     if (!token) return { ok: false, status: 401 }
+    if (this.identity) {
+      const resolved = this.identity.resolveDeviceToken(token, {
+        requiredSurface: 'pineacam',
+        allowPublicFallback: true,
+        source: 'pineacam',
+      })
+      if (!resolved.device || resolved.principal.kind === 'denied') {
+        const status = resolved.principal.kind === 'denied' && resolved.principal.reason === 'wrong_surface' ? 403 : 401
+        return { ok: false, status }
+      }
+      return { ok: true, device: resolved.device, principal: resolved.principal }
+    }
     const device = this.devices.authenticateInboundToken(token)
     if (!device) return { ok: false, status: 401 }
     if (!device.surfaces.includes('pineacam')) return { ok: false, status: 403 }
@@ -403,6 +421,45 @@ export class FormulaIngress {
       totalEvents: all.length,
       ...(enriched[0] ? { latest: enriched[0] } : {}),
       events: enriched,
+    }
+  }
+
+  /** Expose `/lan/stream/formula`, `/lan/stream/formula/flush`, and `/lan/events/formula` as a decoupled `LanHttpEndpoint`. */
+  lanEndpoint(): LanHttpEndpoint {
+    return {
+      name: 'formula-vision',
+      info: () => ({
+        ...(this.enabled ? { formulaStreamPath: '/lan/stream/formula' } : {}),
+        formulaEventPath: '/lan/events/formula',
+      }),
+      handle: async (req, res, url) => {
+        if (url.pathname === '/lan/stream/formula') {
+          await this.handleFrameHttp(req, res)
+          return true
+        }
+        if (url.pathname === '/lan/stream/formula/flush') {
+          await this.handleFlushHttp(req, res)
+          return true
+        }
+        if (url.pathname === '/lan/events/formula') {
+          await this.handleEventHttp(req, res)
+          return true
+        }
+        return false
+      },
+    }
+  }
+
+  /** Expose `/t/<memberId>/api/formula/summary` as a decoupled `PortalMemberExtension`. */
+  portalExtension(): PortalMemberExtension {
+    return {
+      name: 'formula-summary',
+      reservedTaskPrefixes: ['formula:'],
+      handle: ({ memberId, method, action, parts, sendJson }) => {
+        if (action !== 'formula' || method !== 'GET' || parts.length !== 5 || parts[4] !== 'summary') return false
+        sendJson(200, this.memberSummary(memberId))
+        return true
+      },
     }
   }
 
