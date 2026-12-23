@@ -33,7 +33,6 @@ export type VoiceOrbState = 'connecting' | 'listening' | 'thinking' | 'turn_comp
 
 export interface LanVoiceSession {
   readonly deviceId: string
-  readonly memberId?: string
   sendVoiceState(state: VoiceOrbState): void
   sendSubtitle(text: string): void
   sendToolProgress(text: string): void
@@ -45,7 +44,6 @@ export interface LanVoiceSession {
 export interface VoiceSessionCallbacks {
   onFormat?(format: { encoding: string; rate: number; channels: number }): void
   onPcmFrame?(pcm16kMonoLe: Buffer): void
-  onUtteranceText?(text: string, requestId?: string): void
   onInterrupt?(): void
   onClose?(): void
 }
@@ -280,13 +278,11 @@ export class LanGatewayServer {
       voiceCallbacks?.onClose?.()
       voiceCallbacks = undefined
       if (!authenticatedId || !this.registry.hasVoiceSurface(authenticatedId)) return
-      const memberId = this.registry.voiceSurfaceMember(authenticatedId)
       const subscriber = this.voiceSubscriber
       if (subscriber) {
         const sendVoice = (payload: Record<string, unknown>) => generation === voiceGeneration && sendJson(payload)
         voiceCallbacks = subscriber({
           deviceId: authenticatedId,
-          memberId,
           sendVoiceState: state => { sendVoice({ type: 'voice_state', state }) },
           sendSubtitle: text => { sendVoice({ type: 'subtitle', text: text.slice(0, 256) }) },
           sendToolProgress: text => { sendVoice({ type: 'tool_progress', text: text.slice(0, 256) }) },
@@ -520,14 +516,6 @@ export class LanGatewayServer {
 
       if (type === 'interrupt') {
         voiceCallbacks?.onInterrupt?.()
-        return
-      }
-
-      if (type === 'utterance' && typeof message.text === 'string') {
-        voiceCallbacks?.onUtteranceText?.(
-          message.text,
-          typeof message.requestId === 'string' ? message.requestId : undefined,
-        )
       }
     })
 

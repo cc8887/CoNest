@@ -14,9 +14,12 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { KV } from '../../kv.ts'
+import { principalCapabilities, type SurfacePrincipal } from '../../ingress/identity.ts'
+import type { SurfaceDescriptor } from '../../ingress/surface.ts'
 import { personalTrigger } from '../../sources/personal.ts'
 import type { Portal } from '../portal.ts'
 import type { Store } from '../store.ts'
+import type { SurfaceIdentityResolver } from '../surface-identity.ts'
 import type { DeviceRegistry } from './registry.ts'
 import type { LanDeviceRecord } from './types.ts'
 
@@ -72,6 +75,7 @@ export interface HarnessMcpEvent {
 export interface HarnessMcpOptions {
   readonly store: Store
   readonly devices: DeviceRegistry
+  readonly identity?: Pick<SurfaceIdentityResolver, 'resolveDeviceToken' | 'resolveDeviceRecord'>
   readonly portal?: Pick<Portal, 'submit'>
   readonly now?: () => number
   readonly draftTtlMs?: number
@@ -371,8 +375,19 @@ interface SessionEntry {
 
 /** Device-authenticated Streamable HTTP MCP server and member-confirmed draft bridge for O5 Harness. */
 export class HarnessMcpBridge {
+  readonly descriptor: SurfaceDescriptor = {
+    id: 'voice-o5-harness',
+    source: 'pineacam',
+    modality: 'voice',
+    fastReplyEngine: 'full_duplex_voice',
+    fallbackPolicy: 'fallback_public',
+    supportsGroupOrPublic: true,
+    defaultResultDelivery: 'durable_personal_space',
+    label: { zh: '松果 CAM 全双工 O5 语音', en: 'PineaCAM O5 full-duplex voice' },
+  }
   private readonly store: Store
   private readonly devices: DeviceRegistry
+  private readonly identity?: Pick<SurfaceIdentityResolver, 'resolveDeviceToken' | 'resolveDeviceRecord'>
   private readonly portal?: Pick<Portal, 'submit'>
   private readonly now: () => number
   private readonly draftTtlMs: number
@@ -383,6 +398,7 @@ export class HarnessMcpBridge {
   constructor(options: HarnessMcpOptions) {
     this.store = options.store
     this.devices = options.devices
+    this.identity = options.identity
     this.portal = options.portal
     this.now = options.now ?? Date.now
     this.draftTtlMs = options.draftTtlMs ?? DEFAULT_DRAFT_TTL_MS
@@ -396,22 +412,64 @@ export class HarnessMcpBridge {
       : [...CORE_HARNESS_MCP_TOOLS]
   }
 
-  private authenticate(req: IncomingMessage): { ok: true; device: LanDeviceRecord } | { ok: false; status: number } {
+  private resolvePrincipal(device: LanDeviceRecord): SurfacePrincipal {
+    if (this.identity) {
+      return this.identity.resolveDeviceRecord(device, {
+        requiredSurface: 'pineacam',
+        allowPublicFallback: true,
+        source: 'pineacam',
+      })
+    }
+    if (device.status !== 'active') return { kind: 'denied', reason: 'device_revoked', source: 'pineacam' }
+    if (!device.surfaces.includes('pineacam')) return { kind: 'denied', reason: 'wrong_surface', source: 'pineacam' }
+    if (device.access.scope === 'private') {
+      return {
+        kind: 'member',
+        memberId: device.access.ownerMemberId,
+        verification: 'device_owner',
+        source: 'pineacam',
+        accountRef: device.id,
+      }
+    }
+    return {
+      kind: 'public',
+      spaceId: device.id,
+      scope: device.access.scope,
+      verification: 'public_fallback',
+      source: 'pineacam',
+    }
+  }
+
+  private authenticate(req: IncomingMessage): { ok: true; device: LanDeviceRecord; principal: SurfacePrincipal } | { ok: false; status: number } {
     const token = extractBearer(req)
     if (!token) {
       this.observe?.({ event: 'mcp_auth_denied', ok: false })
       return { ok: false, status: 401 }
+    }
+    if (this.identity) {
+      const resolved = this.identity.resolveDeviceToken(token, {
+        requiredSurface: 'pineacam',
+        allowPublicFallback: true,
+        source: 'pineacam',
+      })
+      if (!resolved.device || resolved.principal.kind === 'denied') {
+        this.observe?.({ event: 'mcp_auth_denied', ok: false })
+        const status = resolved.principal.kind === 'denied' && resolved.principal.reason === 'wrong_surface' ? 403 : 401
+        return { ok: false, status }
+      }
+      return { ok: true, device: resolved.device, principal: resolved.principal }
     }
     const device = this.devices.authenticateInboundToken(token)
     if (!device) {
       this.observe?.({ event: 'mcp_auth_denied', ok: false })
       return { ok: false, status: 401 }
     }
-    if (!device.surfaces.includes('pineacam')) {
+    const principal = this.resolvePrincipal(device)
+    if (principal.kind === 'denied') {
       this.observe?.({ event: 'mcp_auth_denied', ok: false })
-      return { ok: false, status: 403 }
+      return { ok: false, status: principal.reason === 'wrong_surface' ? 403 : 401 }
     }
-    return { ok: true, device }
+    return { ok: true, device, principal }
   }
 
   private activeDrafts(deviceId: string): HarnessDraftRecord[] {
@@ -441,11 +499,23 @@ export class HarnessMcpBridge {
   }
 
   /** Execute one whitelisted O5 Harness tool for an already-authenticated `pineacam` device. */
-  async invokeTool(device: LanDeviceRecord, name: string, rawArgs: unknown, signal?: AbortSignal): Promise<{
+  async invokeTool(
+    device: LanDeviceRecord,
+    name: string,
+    rawArgs: unknown,
+    signal?: AbortSignal,
+    resolvedPrincipal?: SurfacePrincipal,
+  ): Promise<{
     isError: boolean
     text: string
     structured: Record<string, unknown>
   }> {
+    const principal = resolvedPrincipal ?? this.resolvePrincipal(device)
+    const capabilities = principalCapabilities(principal, {
+      publicEscalation: 'staged_confirmation',
+      requirePhysicalConfirmation: true,
+    })
+    const identityScope = principal.kind === 'member' ? 'private_member' : 'public_shared'
     const argsObj = rawArgs === undefined || rawArgs === null ? {} : rawArgs
     if (name === 'stage_candidate') {
       const parsed = stageCandidateInput.safeParse(argsObj)
@@ -571,6 +641,8 @@ export class HarnessMcpBridge {
             ok: true,
             connected: true,
             deviceName: device.displayName,
+            identityScope,
+            escalationMode: capabilities.escalationMode,
             hasPendingCandidate: false,
             pendingCount: 0,
             items: [],
@@ -598,6 +670,8 @@ export class HarnessMcpBridge {
           ok: true,
           connected: true,
           deviceName: device.displayName,
+          identityScope,
+          escalationMode: capabilities.escalationMode,
           hasPendingCandidate: true,
           pendingCount: drafts.length,
           pending: latest,
@@ -663,7 +737,7 @@ export class HarnessMcpBridge {
       sendJson(res, auth.status, { error: auth.status === 401 ? 'Unauthorized' : 'Forbidden' })
       return
     }
-    const { device } = auth
+    const { device, principal } = auth
 
     if (req.method === 'DELETE') {
       const sid = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : ''
@@ -751,7 +825,7 @@ export class HarnessMcpBridge {
         sendJson(res, 200, { jsonrpc: '2.0', id, error: { code: -32602, message: 'Missing tool name' } })
         return
       }
-      const outcome = await this.invokeTool(device, toolName, params.arguments)
+      const outcome = await this.invokeTool(device, toolName, params.arguments, undefined, principal)
       sendJson(res, 200, {
         jsonrpc: '2.0',
         id,
@@ -788,7 +862,7 @@ export class HarnessMcpBridge {
       sendJson(res, bodyResult.status, { ok: false, error: bodyResult.message })
       return
     }
-    const outcome = await this.invokeTool(auth.device, toolName, bodyResult.value)
+    const outcome = await this.invokeTool(auth.device, toolName, bodyResult.value, undefined, auth.principal)
     sendJson(res, outcome.isError ? 400 : 200, {
       ...outcome.structured,
       message: outcome.text,

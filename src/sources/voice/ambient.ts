@@ -4,6 +4,7 @@ import QRCode from 'qrcode'
 import type { LanVoiceSession, VoiceSessionCallbacks } from '../../app/devices/ws-gateway.ts'
 import type { VoiceGuests } from '../../app/voice-guests.ts'
 import type { PerformanceMetric } from '../../app/performance-types.ts'
+import type { MemberPrincipal, PublicPrincipal } from '../../ingress/identity.ts'
 import { leadingCall } from '../../ingress/group-address.ts'
 import type { VoiceAnalyzer } from './analysis.ts'
 import { streamLive, type LiveHistory } from './live.ts'
@@ -12,12 +13,20 @@ import { bytesPerMs, rms, VoiceVad, type VadConfig } from './pcm.ts'
 const outputSilenceRms = 100
 const outputSilenceTailMs = 200
 
+export interface MemberDelegationResult {
+  readonly accepted: boolean
+  readonly requestId?: string
+  readonly message?: string
+}
+
 interface AmbientOptions {
   session: LanVoiceSession; analyzer: VoiceAnalyzer; config: VadConfig; valid(): boolean
+  principal: MemberPrincipal | PublicPrincipal
   key: string; endpoint?: string; voice: string; wakeNames: string[]; taskEnabled: boolean; frameIntervalMs?: number
   persona(): { revision: number; text: string }
   portalOrigin(): string | undefined
   guests: VoiceGuests
+  delegateMember?(input: { deviceId: string; captureId: string; utteranceId: string; text: string; memberId: string }): MemberDelegationResult
   measure(metric: PerformanceMetric, elapsed: number): void
   health(ready: boolean): void
 }
@@ -65,7 +74,7 @@ export class AmbientVoice implements VoiceSessionCallbacks {
   }
 
   private async analyze(pcm: Buffer, lastVoice: number, signal: AbortSignal): Promise<void> {
-    const { session, wakeNames, analyzer } = this.options
+    const { session, wakeNames, analyzer, principal } = this.options
     const spans = await analyzer.analyze(pcm, signal)
     if (signal.aborted || this.closed || !this.options.valid()) return
     this.options.health(true)
@@ -73,19 +82,20 @@ export class AmbientVoice implements VoiceSessionCallbacks {
     for (const span of spans) {
       const text = span.text.trim().slice(0, 8000)
       const called = leadingCall(text, wakeNames, true)
-      const history = question && question.speaker === span.speaker && question.until > Date.now() ? question.history : undefined
+      const speakerId = span.speaker ?? (principal.kind === 'member' ? 'owner' : undefined)
+      const history = question && question.speaker === speakerId && question.until > Date.now() ? question.history : undefined
       if (!text || !called && !history) continue
-      if (!span.speaker) { if (called) session.sendToolProgress('没听清，请再说一遍。'); continue }
+      if (!speakerId) { if (called) session.sendToolProgress('没听清，请再说一遍。'); continue }
       if (!Number.isInteger(span.startSample) || !Number.isInteger(span.endSample)
         || span.startSample < 0 || span.startSample >= span.endSample || span.endSample * 2 > pcm.length) continue
       this.finish()
       this.question = undefined
       this.options.measure('voice_address', performance.now() - lastVoice)
-      const label = this.speakers.get(span.speaker) ?? this.speakers.size + 1
-      this.speakers.set(span.speaker, label)
-      session.sendSpeakerLabel(`发言人 ${label}`)
+      const label = this.speakers.get(speakerId) ?? this.speakers.size + 1
+      this.speakers.set(speakerId, label)
+      session.sendSpeakerLabel(principal.kind === 'member' ? '已绑定成员' : `发言人 ${label}`)
       session.sendVoiceState('thinking')
-      this.converse(pcm.subarray(span.startSample * 2, span.endSample * 2), span.speaker, text, lastVoice, history ?? [])
+      this.converse(pcm.subarray(span.startSample * 2, span.endSample * 2), speakerId, text, lastVoice, history ?? [])
       return
     }
   }
@@ -103,12 +113,22 @@ export class AmbientVoice implements VoiceSessionCallbacks {
     this.turn = turn
     const utteranceId = randomUUID()
     const persona = this.options.persona()
+    const { principal } = this.options
+    const roleGuidance = principal.kind === 'member'
+      ? [
+        'You speak through this member’s paired personal voice terminal. Answer conversational questions directly and briefly. Ask one clear question when you need clarification.',
+        'Delegate only an explicit request to do a task or operate a device.',
+        'Only mention a received or accepted task after the application sends that exact status. Keep detailed task results off the speaker; full results appear in the personal space.',
+      ]
+      : [
+        'You speak through a shared terminal in a physical room. Answer conversational questions directly and briefly. Ask one clear question when you need clarification.',
+        'Delegate only an explicit request to do a task. For member data, accounts or device control, tell the speaker to sign in and submit it in their personal space.',
+        'Only mention a received or accepted task after the application sends that exact status. Keep detailed task results and pickup codes off the speaker.',
+      ]
     const live = streamLive({ apiKey: this.options.key, url: this.options.endpoint, voice: this.options.voice, pcm, history,
       signal: turn.abort.signal, frameIntervalMs: this.options.frameIntervalMs,
       instructions: [persona.text || 'You are CoNest. Use the speaker’s language and answer briefly.', `Shared persona revision ${persona.revision}.`,
-        'You speak through a shared terminal in a physical room. Answer conversational questions directly and briefly. Ask one clear question when you need clarification.',
-        'Delegate only an explicit request to do a task. For member data, accounts or device control, tell the speaker to sign in and submit it in their personal space.',
-        'Only mention a received or accepted task after the application sends that exact status. Keep detailed task results and pickup codes off the speaker.'].join('\n'),
+        ...roleGuidance].join('\n'),
       onAudio: chunk => {
         if (this.turn !== turn) return
         for (let i = 0; i < chunk.length; i += 640) {
@@ -133,6 +153,29 @@ export class AmbientVoice implements VoiceSessionCallbacks {
       onDelegation: id => {
         if (this.turn !== turn || turn.delegated || !this.options.valid()) return
         turn.delegated = id
+        if (principal.kind === 'member' && this.options.delegateMember) {
+          try {
+            const outcome = this.options.delegateMember({
+              deviceId: session.deviceId,
+              captureId: this.capture,
+              utteranceId,
+              text,
+              memberId: principal.memberId,
+            })
+            if (!outcome.accepted) {
+              live.commentary(id, outcome.message ?? '请在已登录的个人空间提交任务。')
+              return
+            }
+            turn.requestId = outcome.requestId
+            session.sendToolProgress('已收到，等待评估。')
+            measure('voice_receipt', performance.now() - lastVoice)
+            live.commentary(id, outcome.message ?? '已提交到你的个人空间，正在评估。')
+          } catch {
+            session.sendToolProgress('提交未完成，请重试。')
+            live.commentary(id, '提交未完成，请重试。')
+          }
+          return
+        }
         const origin = this.options.portalOrigin()
         if (!this.options.taskEnabled || !origin) { live.commentary(id, '请在已登录的个人空间提交任务。'); return }
         try {

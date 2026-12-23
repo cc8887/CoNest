@@ -12,7 +12,6 @@ import { HttpMcpDriver } from '../src/app/devices/http-mcp-driver.ts'
 import type { OperatorDevicesView, PersonalView } from '../src/app/portal-types.ts'
 import { workerSessionId } from '../src/executor/dsh.ts'
 import { MemoryLanNetwork } from '../src/infra/lan-discovery.ts'
-import type { VoiceSpeechProvider } from '../src/sources/voice.ts'
 import type { AcousticUtterance } from '../src/sources/voice/analysis.ts'
 import { feishu, startRuntime, type Host } from './fixtures/host.ts'
 
@@ -457,14 +456,26 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
     return new Response('Method not found', { status: 404 })
   })
 
-  const transcribedPcmLengths: number[] = []
-  const voiceSpeech: VoiceSpeechProvider = {
-    transcribe: async pcm => {
-      transcribedPcmLengths.push(pcm.byteLength)
-      return '把客厅空调调到 24 度并在我的屏幕上显示提醒'
-    },
-    synthesize: async text => Buffer.alloc(1280, text.length % 127), // 2 frames (40ms) of deterministic 16kHz PCM
-  }
+  const liveUpstream = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  const liveCalls: Record<string, any>[][] = []
+  liveUpstream.on('connection', socket => {
+    const events: Record<string, any>[] = []
+    liveCalls.push(events)
+    const send = (event: unknown) => socket.send(JSON.stringify(event))
+    let delegated = false
+    socket.on('message', raw => {
+      const event = JSON.parse(raw.toString())
+      events.push(event)
+      if (event.type === 'session.start') send({ type: 'session.started', session: { id: `private-live-${liveCalls.length}` } })
+      if (event.type === 'session.close') send({ type: 'session.closed' })
+      if (event.type === 'session.input_audio.append' && !delegated) {
+        delegated = true
+        send({ type: 'session.delegation.created', delegation: { id: `del-private-${liveCalls.length}`, target: 'client' } })
+      }
+    })
+  })
+  await new Promise<void>(resolve => liveUpstream.once('listening', resolve))
+  const analyzedPcmLengths: number[] = []
 
   const host = await startRuntime(store => {
     const settings = store.settings()
@@ -494,7 +505,15 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
     lan: true,
     lanDiscovery: serverMdns,
     httpMcp,
-    voiceSpeech,
+    voiceAnalyzer: () => ({
+      analyze: async pcm => {
+        analyzedPcmLengths.push(pcm.byteLength)
+        return [{ text: '共栖，把客厅空调调到 24 度并在我的屏幕上显示提醒', speaker: 'alice', startSample: 0, endSample: Math.min(640, pcm.byteLength / 2) }]
+      },
+      close: () => {},
+    }),
+    voiceLiveEndpoint: `ws://127.0.0.1:${(liveUpstream.address() as { port: number }).port}/v1/live/sessions`,
+    voiceLiveKey: () => 'offline-live-key',
     voiceFrameIntervalMs: 0,
   })
 
@@ -628,14 +647,20 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
       txt: { path: '/mcp_server/http' },
     })
 
-    // 5. Voice conversation over binary 16kHz PCM -> VAD -> ASR -> CoNest private router -> Ticket worker -> MCP Tools!
+    // 5. Full-duplex voice on Alice's paired private terminal -> unified identity resolves `member` -> direct personal escalation!
     terminal.sendJson({ type: 'format', encoding: 'pcm_s16le', rate: 16000, channels: 1 })
-    // Send 4 high-energy speech frames (80ms) followed by 12 silence frames (240ms >= 200ms vadSilenceMs) to trigger VAD flush.
+    // Legacy plain-text utterance frames must be ignored now that the legacy ASR/text-router voice path is removed.
+    terminal.sendJson({ type: 'utterance', requestId: 'legacy-utterance', text: '旧路径直写文本不应生效' })
+    // Send 4 high-energy speech frames (80ms) followed by 12 silence frames (240ms >= 200ms vadSilenceMs) to trigger full-duplex turn.
     for (let i = 0; i < 4; i++) terminal.sendPcm(makeSpeechFrame(3500))
     for (let i = 0; i < 12; i++) terminal.sendPcm(makeSpeechFrame(0))
 
-    await expect.poll(() => transcribedPcmLengths.length, { timeout: 5000 }).toBe(1)
+    await expect.poll(() => analyzedPcmLengths.length, { timeout: 5000 }).toBe(1)
     await terminal.waitForMessage(m => m.type === 'voice_state' && m.state === 'thinking')
+    await terminal.waitForMessage(m => m.type === 'tool_progress' && m.text.includes('已收到'))
+    // Private bound device escalates directly into Alice's personal space (no guest pickup QR required).
+    expect(terminal.controlMessages.some(m => m.type === 'voice_pickup')).toBe(false)
+    await expect.poll(() => liveCalls[0]?.some(event => event.type === 'session.commentary.append' && event.content.includes('个人空间'))).toBe(true)
     await expect.poll(() => host.deliveries.mock.calls.some(([message]) => {
       const card = JSON.parse(message.text) as { kind: string; text?: string; trigger_id?: string }
       return card.kind === 'candidate' && !!card.text?.includes('把客厅空调调到 24 度') && !!card.trigger_id
@@ -661,7 +686,6 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
     })
     const aliceTicketId = (acceptVerdict.results as any[])[0].ticket.ticket_id as string
     await host.runtime.idle()
-    await terminal.waitForMessage(m => m.type === 'tool_progress' && m.text === '正在调节客厅空调并同步提醒')
 
     // Also open a ticket for Bob so we can test cross-tenant tool isolation from Bob's worker!
     expect((await portalHttp(bob, 'tasks', bobCookie, 'POST', { requestId: 'bob-task-1', text: '查看家里设备' })).status).toBe(202)
@@ -712,7 +736,8 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
       arguments: { text: '空调温度已调整完毕' },
     })
     expect(speakCall).toMatchObject({ deviceId: privateDeviceId, tool: 'self.audio.speak' })
-    expect(transcribedPcmLengths).toHaveLength(1)
+    expect(analyzedPcmLengths).toHaveLength(1)
+    expect(host.runtime.store.read.recentTriggers(0, 100).some(trigger => trigger.text.includes('旧路径直写文本不应生效'))).toBe(false)
     expect(host.runtime.store.read.recentTriggers(0, 100).some(trigger => trigger.text.includes('关闭后不接收的语音'))).toBe(false)
     expect(host.runtime.store.tickets.list()).toEqual(beforeToggle)
     expect(await setVoice(true)).toMatchObject({ restarting: false })
@@ -731,7 +756,7 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
     }) as any
     expect(JSON.stringify(acCall.result)).toContain('http://192.168.50.88:18123/mcp_server/http')
 
-    // Complete Alice's ticket so Bob's queued worker starts, AND verify voice reply streams back to Alice's terminal!
+    // Complete Alice's ticket and verify the durable result lands in Alice's `/t/<memberId>/` personal space (not legacy TTS).
     await host.runTool(aliceWorker, 'orchestrator_report', { state: 'ready', summary: '客厅空调已调至 24 度，屏幕已显示提醒。', human_action: null })
     workerIdle(host, aliceWorker)
     await host.runtime.idle()
@@ -740,9 +765,6 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
       purpose: 'result',
       text: '已为你把客厅空调调到 24 度，并在屏幕显示提醒。',
     })
-    await terminal.waitForMessage(m => m.type === 'subtitle' && m.text.includes('24 度'))
-    await terminal.waitForMessage(m => m.type === 'voice_state' && m.state === 'turn_complete')
-    expect(terminal.receivedPcm.reduce((sum, b) => sum + b.byteLength, 0)).toBe(1280)
 
     // Verify the voice-originated ticket is simultaneously visible in Alice's `/t/<memberId>/` personal space!
     const aliceWebState = await (await portalHttp(alice, 'state', aliceCookie)).json() as PersonalView
@@ -808,6 +830,9 @@ it('discovers CoNest and smart appliances via mDNS, pairs a voice terminal, enfo
     for (const t of terminals) t.close()
     await smartHomeMdns.close()
     await clientMdns.close()
-    await host.stop()
+    try { await host.stop() } finally {
+      for (const socket of liveUpstream.clients) socket.terminate()
+      await new Promise<void>(resolve => liveUpstream.close(() => resolve()))
+    }
   }
 }, 25_000)

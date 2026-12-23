@@ -26,7 +26,6 @@ import type { VoiceAnalyzerFactory } from '../../src/sources/voice/analysis.ts'
 import type { Machine } from '../../src/deployment.ts'
 import type { LanDiscovery } from '../../src/infra/lan-discovery.ts'
 import type { HttpMcpDriver } from '../../src/app/devices/http-mcp-driver.ts'
-import type { VoiceSpeechProvider } from '../../src/sources/voice.ts'
 import type { FormulaVisionProvider } from '../../src/sources/formula.ts'
 
 export const MEMBER = 'ou_alice'
@@ -148,7 +147,7 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
  * @param options.stateDir - a caller-owned directory whose database survives stop and can be reopened.
  */
 export async function startRuntime(seed?: (store: Store) => void, options: { database?: string; stateDir?: string; members?: readonly string[]; portal?: boolean;
-  lan?: boolean | Machine['lan']; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver; voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number;
+  lan?: boolean | Machine['lan']; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver; voiceFrameIntervalMs?: number;
   voiceAnalyzer?: VoiceAnalyzerFactory; voiceLiveEndpoint?: string; voiceLiveKey?: () => string | undefined;
   formulaProvider?: FormulaVisionProvider; formulaSubscriber?: (deviceId: string) => string | undefined;
   requireFollowUpApproval?: boolean;
@@ -307,7 +306,7 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
     { weixin: options.weixin, bindingPollMs: options.weixin ? 10 : undefined, qq: options.qq, qqTransport: options.qqTransport,
       privateTurnTiming: options.privateTurnTiming ?? { quietMs: 0 },
       lanDiscovery: options.lanDiscovery, httpMcp: options.httpMcp,
-      voiceSpeech: options.voiceSpeech, voiceFrameIntervalMs: options.voiceFrameIntervalMs, voiceAnalyzer: options.voiceAnalyzer,
+      voiceFrameIntervalMs: options.voiceFrameIntervalMs, voiceAnalyzer: options.voiceAnalyzer,
       voiceLiveEndpoint: options.voiceLiveEndpoint, voiceLiveKey: options.voiceLiveKey,
       formulaProvider: options.formulaProvider, formulaSubscriber: options.formulaSubscriber })
   await runtime.ready

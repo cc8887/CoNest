@@ -471,17 +471,16 @@ export class DeviceRegistry {
     }
   }
 
-  /** Resolve the single active member who owns a `voice` surface device (voice ingress requires unambiguous private ownership). */
-  voiceSurfaceMember(deviceId: string): string | undefined {
+  /** Return the active LAN device record when enabled and its private owner (if any) is still active and valid. */
+  activeDevice(deviceId: string): LanDeviceRecord | undefined {
     const record = this.store.get(KV.devices.record(deviceId))
-    if (!record || !record.surfaces.includes('voice') || record.access.scope !== 'private') return undefined
-    if (!this.isRecordOwnerValid(record)) return undefined
-    return record.access.ownerMemberId
+    if (!record || !this.isRecordOwnerValid(record)) return undefined
+    return record
   }
 
   hasVoiceSurface(deviceId: string): boolean {
-    const record = this.store.get(KV.devices.record(deviceId))
-    return !!record && record.kind === 'inbound-ws' && record.surfaces.includes('voice') && this.isRecordOwnerValid(record)
+    const record = this.activeDevice(deviceId)
+    return !!record && record.kind === 'inbound-ws' && record.surfaces.includes('voice')
   }
 
   isOnline(record: LanDeviceRecord): boolean {
