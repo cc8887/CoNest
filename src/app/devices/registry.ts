@@ -160,7 +160,8 @@ export class DeviceRegistry {
     }
     if (!code) throw new Error('Could not allocate pairing code')
     const expiresAt = this.now() + PAIRING_TTL_MS
-    const surfaces = [...new Set((input.surfaces ?? []).filter((s): s is DeviceSurface => s === 'voice'))]
+    const surfaces: DeviceSurface[] = input.surfaces?.includes('pineacam') ? ['pineacam'] :
+      input.surfaces?.includes('voice') ? ['voice'] : []
     const tools = sanitizeDeviceTools(input.tools)
     const entry: PendingPairing = {
       code,
@@ -625,6 +626,83 @@ export class DeviceRegistry {
       rawResult = await conn.callTool(tool.name, validatedArgs, signal)
     } else {
       if (!record.outbound?.url) throw new Error(`LAN device "${record.displayName}" has no configured MCP endpoint`)
+      rawResult = await this.httpMcp().callTool(
+        { url: record.outbound.url, ...(record.outbound.bearerToken ? { bearerToken: record.outbound.bearerToken } : {}) },
+        tool.name,
+        validatedArgs,
+        signal,
+      )
+    }
+    return {
+      deviceId: record.id,
+      displayName: record.displayName,
+      tool: tool.name,
+      result: summarizeToolOutput(rawResult),
+    }
+  }
+
+  private householdAmbientPermission(record: LanDeviceRecord): 'none' | 'read' | 'control' {
+    if (record.status !== 'active' || record.access.scope !== 'household' || record.surfaces.includes('pineacam')) {
+      return 'none'
+    }
+    if (record.access.readers !== undefined) return 'none'
+    const canControl = record.access.controllers === undefined && record.access.allowControlForAll !== false
+    return canControl ? 'control' : 'read'
+  }
+
+  /** Return active `household`-scope non-camera LAN appliances and their admin-approved MCP tools (never private/shared devices). */
+  callableHouseholdTools(): {
+    deviceId: string
+    displayName: string
+    online: boolean
+    tools: readonly DeviceMcpTool[]
+  }[] {
+    const out: { deviceId: string; displayName: string; online: boolean; tools: readonly DeviceMcpTool[] }[] = []
+    for (const record of this.allRecords()) {
+      const perm = this.householdAmbientPermission(record)
+      if (perm === 'none') continue
+      const tools = record.approvedTools.filter(tool => perm === 'control' || tool.readOnly === true)
+      if (!tools.length) continue
+      out.push({
+        deviceId: record.id,
+        displayName: record.displayName,
+        online: this.isOnline(record),
+        tools,
+      })
+    }
+    return out
+  }
+
+  /** Invoke an admin-approved MCP tool on an active `household`-scope appliance (strictly rejects private/shared/camera devices). */
+  async callHouseholdTool(
+    deviceId: string,
+    toolName: string,
+    rawArgs: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ deviceId: string; displayName: string; tool: string; result: unknown }> {
+    const record = this.store.get(KV.devices.record(deviceId))
+    const perm = record ? this.householdAmbientPermission(record) : 'none'
+    if (!record || perm === 'none') {
+      throw new Error(`Unknown or inaccessible household device: ${deviceId}`)
+    }
+    const tool = record.approvedTools.find(item => item.name === toolName)
+    if (!tool) {
+      const isPending = record.pendingTools?.some(item => item.name === toolName)
+      throw new Error(isPending
+        ? `Tool "${toolName}" on ${record.displayName} is pending operator approval`
+        : `Tool "${toolName}" is not available on ${record.displayName}`)
+    }
+    if (perm === 'read' && tool.readOnly !== true) {
+      throw new Error(`Ambient household access to ${record.displayName} is read-only and cannot invoke "${toolName}"`)
+    }
+    const validatedArgs = validateDeviceToolArgs(tool, rawArgs)
+    let rawResult: unknown
+    if (record.kind === 'inbound-ws') {
+      const conn = this.inboundConnections.get(record.id)
+      if (!conn) throw new Error(`Household device "${record.displayName}" (${record.id}) is currently offline`)
+      rawResult = await conn.callTool(tool.name, validatedArgs, signal)
+    } else {
+      if (!record.outbound?.url) throw new Error(`Household device "${record.displayName}" has no configured MCP endpoint`)
       rawResult = await this.httpMcp().callTool(
         { url: record.outbound.url, ...(record.outbound.bearerToken ? { bearerToken: record.outbound.bearerToken } : {}) },
         tool.name,

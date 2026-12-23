@@ -6,12 +6,15 @@ import type { PromptVersion } from './app/prompts.ts'
 import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
 import type { Retry } from './sources/github.ts'
+import type { CamReceipt } from './app/cam-drafts.ts'
 import type { BindingRecord, PortalAccess, PortalInvite } from './app/portal.ts'
 import type { FeishuMemberBinding, FeishuPairing, GroupMatch, GroupScheduleOrigin } from './app/group-identity.ts'
 import type { Schedule } from './app/schedules.ts'
 import type { FollowUpAuthorizationRecord } from './app/follow-up-authorization.ts'
 import type { PrivateTurn } from './app/private-turns.ts'
 import type { LanDeviceRecord } from './app/devices/types.ts'
+import type { HarnessDraftRecord, HarnessReceiptRecord } from './app/devices/harness-mcp.ts'
+import type { FormulaEventRecord } from './app/devices/formula-ingress.ts'
 import type { VoiceRequest } from './app/voice-guests.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
@@ -26,6 +29,8 @@ export function family<V, A extends unknown[] = [string]>(prefix: string, format
 }
 
 export const KV = {
+  /** Confirmed camera request IDs, only readable by the authenticated owner. */
+  camReceipt: family<CamReceipt>('cam-receipt:'),
   /** Store: current database schema version. */
   store: { schema: record<number>('schema') },
   /** Settings: current revision, per-block revision, and saved settings snapshots (including the current one). */
@@ -64,6 +69,12 @@ export const KV = {
     enabled: record<boolean>('lan-gateway-enabled'),
     record: family<LanDeviceRecord, [device: string]>('lan-device:'),
     token: family<string, [digest: string]>('lan-device-token:') },
+  /** O5 Harness MCP bridge: per-device unconfirmed candidate drafts, revision counters and confirmed receipts. */
+  harness: { drafts: family<HarnessDraftRecord[], [device: string]>('harness-drafts:'),
+    revision: family<number, [device: string]>('harness-revision:'),
+    receipt: family<HarnessReceiptRecord, [draftId: string]>('harness-receipt:') },
+  /** Formula camera ingress: idempotent event receipts owned by the target member tenant. */
+  formula: { event: family<FormulaEventRecord, [id: string]>('formula-event:') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */

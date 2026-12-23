@@ -1,0 +1,15 @@
+id: conest_o5
+name: CoNest O5
+name[zh]: CoNest O5
+version: 0.2.0
+icon: icon.png
+author: CoNest
+desc: Custom CoNest touch UI powered by O5 Harness headless voice & vision engine
+desc[zh]: CoNest 自研触屏界面 · 官方 O5 硬件消回声全双工引擎
+files:
+  - app.yaml
+  - main.py
+  - o5_ui.py
+  - o5_engine.py
+  - conest_cam_feeder.py
+  - icon.png

@@ -1,0 +1,22 @@
+{
+  "tap": {
+    "path": "1/10/Tapsinkwaternoise.ogg",
+    "sha256": "3ae9ae39161b7131918d3e7ef0a95be2635f67b461e657fee07ce8fa6d12e346"
+  },
+  "tidy": {
+    "path": "e/eb/Kitchen_tidy_up.ogg",
+    "sha256": "cce0ec794ef6acc376ded3052db5df3bcfb79024e2c5e49522c7c73a7fab159b"
+  },
+  "cutlery": {
+    "path": "8/87/Cutlery_on_table.ogg",
+    "sha256": "3cc89fb02a39c7aacb0f5384afdc16d9ffe5d8c571211bdc37f2f3b023981836"
+  },
+  "fan": {
+    "path": "d/db/WWS_Ventilationfan.ogg",
+    "sha256": "02e12351aac5300df5b6b668ac6e9e0baf690632532f1673464d10c8d9a802b1"
+  },
+  "cooking": {
+    "path": "b/b6/Kitchen_sounds_recorded_while_cooking.ogg",
+    "sha256": "ad72948de31d249393ed6729e9d4b38e7703207f0ebe56f3f03694fa51a169ba"
+  }
+}

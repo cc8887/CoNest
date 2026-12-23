@@ -1,6 +1,10 @@
 node_modules/
 lib/
 .artifacts/
+__pycache__/
+scripts/pineacam-bench/state/
+scripts/pineacam-bench/fixtures/
+scripts/pineacam-bench/noise/
 .env
 coverage/
 

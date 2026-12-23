@@ -27,6 +27,7 @@ import type { Machine } from '../../src/deployment.ts'
 import type { LanDiscovery } from '../../src/infra/lan-discovery.ts'
 import type { HttpMcpDriver } from '../../src/app/devices/http-mcp-driver.ts'
 import type { VoiceSpeechProvider } from '../../src/sources/voice.ts'
+import type { FormulaVisionProvider } from '../../src/sources/formula.ts'
 
 export const MEMBER = 'ou_alice'
 export const CHAT = 'oc_team'
@@ -149,6 +150,7 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
 export async function startRuntime(seed?: (store: Store) => void, options: { database?: string; stateDir?: string; members?: readonly string[]; portal?: boolean;
   lan?: boolean | Machine['lan']; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver; voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number;
   voiceAnalyzer?: VoiceAnalyzerFactory; voiceLiveEndpoint?: string; voiceLiveKey?: () => string | undefined;
+  formulaProvider?: FormulaVisionProvider; formulaSubscriber?: (deviceId: string) => string | undefined;
   requireFollowUpApproval?: boolean;
   existingSessions?: ReadonlyMap<string, string>;
   weixin?: WeixinClient; llmStream?: Context['llm']['stream']; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory;
@@ -306,7 +308,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
       privateTurnTiming: options.privateTurnTiming ?? { quietMs: 0 },
       lanDiscovery: options.lanDiscovery, httpMcp: options.httpMcp,
       voiceSpeech: options.voiceSpeech, voiceFrameIntervalMs: options.voiceFrameIntervalMs, voiceAnalyzer: options.voiceAnalyzer,
-      voiceLiveEndpoint: options.voiceLiveEndpoint, voiceLiveKey: options.voiceLiveKey })
+      voiceLiveEndpoint: options.voiceLiveEndpoint, voiceLiveKey: options.voiceLiveKey,
+      formulaProvider: options.formulaProvider, formulaSubscriber: options.formulaSubscriber })
   await runtime.ready
   runtime.sources.register(options.feishuReply ? createFeishuKind(options.feishuReply) : feishuKind)
   runtime.sources.register(githubKind)

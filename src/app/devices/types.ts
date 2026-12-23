@@ -4,7 +4,7 @@
  */
 import { z } from 'zod'
 
-export type DeviceSurface = 'voice'
+export type DeviceSurface = 'voice' | 'pineacam'
 
 export interface DeviceMcpTool {
   readonly name: string
@@ -94,7 +94,7 @@ const TOOL_NAME = /^[A-Za-z0-9._-]{1,64}$/
 const CONTROL_AND_BIDI = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g
 const ALLOWED_SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object'])
 
-export const DeviceSurfaceSchema = z.enum(['voice'])
+export const DeviceSurfaceSchema = z.enum(['voice', 'pineacam'])
 
 export const DeviceAccessPolicySchema: z.ZodType<DeviceAccessPolicy> = z.discriminatedUnion('scope', [
   z.object({

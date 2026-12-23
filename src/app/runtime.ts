@@ -66,8 +66,12 @@ import { QqIngress, qqLaunch, type QqConfig } from './qq-ingress.ts'
 import { OctopTransport, type OctopTransportOptions, type QqTransportFactory } from '../sources/octop-transport.ts'
 import { BonjourLanDiscovery, type LanDiscovery } from '../infra/lan-discovery.ts'
 import { DeviceRegistry } from './devices/registry.ts'
+import { HarnessMcpBridge } from './devices/harness-mcp.ts'
+import { FormulaIngress } from './devices/formula-ingress.ts'
+import { configuredOpenBmbFormulaProvider, type FormulaVisionProvider } from '../sources/formula.ts'
 import type { HttpMcpDriver } from './devices/http-mcp-driver.ts'
 import { LanGatewayServer } from './devices/ws-gateway.ts'
+import { configuredPineacam } from '../sources/voice/map-camera.ts'
 import { VoiceConfigSchema, VoiceSurface, type VoiceConfig, type VoiceSpeechProvider } from '../sources/voice.ts'
 import { VoiceGuests } from './voice-guests.ts'
 import { sherpaAnalysis, type VoiceAnalyzerFactory } from '../sources/voice/analysis.ts'
@@ -106,6 +110,8 @@ export class Runtime extends Service implements SourceHost {
   readonly members: Members
   readonly portal: Portal
   readonly devices: DeviceRegistry
+  readonly harnessMcp: HarnessMcpBridge
+  readonly formulaIngress: FormulaIngress
   readonly lanDiscovery?: LanDiscovery
   readonly lanGateway?: LanGatewayServer
   readonly voiceSurface: VoiceSurface
@@ -129,6 +135,7 @@ export class Runtime extends Service implements SourceHost {
     privateTurnTiming?: PrivateTurnTiming; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver
     voiceSpeech?: VoiceSpeechProvider; voiceFrameIntervalMs?: number; voiceAnalyzer?: VoiceAnalyzerFactory
     voiceLiveEndpoint?: string; voiceLiveKey?: () => string | undefined
+    formulaProvider?: FormulaVisionProvider; formulaSubscriber?: (deviceId: string) => string | undefined
   } = {}) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -341,9 +348,19 @@ export class Runtime extends Service implements SourceHost {
         workerTurnStartedAt: id => sessions.workerTurnStartedAt(id),
         onMemberStatusChanged: () => { devices.enforceActiveOwners() },
         receive: trigger => passes.receive(trigger), requestPass: () => passes.request() }, adapters.weixin, { pollMs: adapters.bindingPollMs })
+      const harnessMcp = this.harnessMcp = new HarnessMcpBridge({ store, devices, portal: this.portal })
+      const formulaIngress = this.formulaIngress = new FormulaIngress({
+        store,
+        devices,
+        portal: this.portal,
+        provider: adapters.formulaProvider ?? configuredOpenBmbFormulaProvider(),
+        resolveSubscriber: adapters.formulaSubscriber,
+        onError: error => report(error),
+      })
+      this.disposers.push(() => { formulaIngress.dispose() })
       if (machine.portal) {
         this.disposers.push(sources.register(personalKind(id => !!WeixinConfigSchema.parse(store.settings().sources.weixin?.config ?? {}).members?.some(member => member.id === id && member.status === 'active'))))
-        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests)
+        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests, harnessMcp, formulaIngress)
       }
       const voice = this.voiceSurface = new VoiceSurface({
         store, members, devices, guests, speech: adapters.voiceSpeech, lifetime: this.lifetime,
@@ -371,6 +388,9 @@ export class Runtime extends Service implements SourceHost {
         this.lanGateway = new LanGatewayServer(devices, machine.lan, {
           discovery: lanDiscovery,
           health: this.lanHealth,
+          pineacam: machine.lan.certFile ? configuredPineacam() : undefined,
+          harnessMcp,
+          formulaIngress,
         })
         this.disposers.push(this.lanGateway.subscribeVoice(voice.attachSession))
       }

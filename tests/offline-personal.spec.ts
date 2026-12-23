@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest'
 import type { PersonalView } from '../src/app/portal-types.ts'
 import { FollowUpAuthorization } from '../src/app/follow-up-authorization.ts'
 import { ticketOfSession, workerSessionId } from '../src/executor/dsh.ts'
+import { CameraDrafts } from '../src/app/cam-drafts.ts'
+import { personalTrigger } from '../src/sources/personal.ts'
 import { KV } from '../src/kv.ts'
 import { startRuntime, type Host } from './fixtures/host.ts'
 
@@ -395,3 +397,147 @@ it('recovers 100 private HTTP tickets for ten tenants with one worker and dedupl
     try { await host?.stop() } finally { rmSync(stateDir, { recursive: true, force: true }) }
   }
 }, 30_000)
+
+
+const itemA = { name: '南瓜小米糊', code: '2816' }, itemB = { name: '紫薯燕麦糊', code: '7534' }
+
+it('keeps camera proposals ephemeral through corrections, early calls, stale images, cancellation and revocation', async () => {
+  const host = await startPersonal([alice, bob])
+  try {
+    let permitted = true, clock = 10_000
+    const rt = host.runtime
+    const cam = new CameraDrafts(rt.store, rt.portal, id => permitted && id === alice, () => clock)
+    expect(cam.start('')).toBeUndefined()
+    expect(cam.start(bob)).toBeUndefined()
+    expect(cam.start(alice)).toBeTruthy()
+    expect(cam.start(alice)).toBeUndefined()
+    const a = cam.begin(alice)!
+    expect(cam.stage(alice, a, 'first', itemA)).toBe(true)
+    expect(cam.stage(alice, a, 'first', itemA)).toBe(true)
+    cam.verify(alice, a, itemA)
+    expect(cam.preview(alice)).toBeUndefined()
+    expect(cam.confirm(alice, a)).toBeUndefined()
+    clock += 755
+    cam.endSpeech(alice, a)
+    expect(cam.preview(alice)?.name).toBe(itemA.name)
+    const b = cam.begin(alice)!
+    expect(cam.confirm(alice, a)).toBeUndefined()
+    cam.verify(alice, a, itemA)
+    cam.endSpeech(alice, b)
+    cam.stage(alice, b, 'other', itemB)
+    expect(cam.preview(alice)).toBeUndefined()
+    cam.verify(alice, b, itemB)
+    expect(cam.preview(alice)?.code).toBe(itemB.code)
+    expect(cam.preview(bob)).toBeUndefined()
+    expect(cam.confirm(bob, b)).toBeUndefined()
+    cam.cancel(alice)
+    expect(cam.confirm(alice, b)).toBeUndefined()
+    cam.start(alice)
+    for (const invalid of [itemA, null, { ...itemB, command: 'buy' }]) {
+      const c = cam.begin(alice)!
+      cam.stage(alice, c, 'candidate', itemB)
+      cam.endSpeech(alice, c)
+      cam.verify(alice, c, invalid)
+      expect(cam.preview(alice)).toBeUndefined()
+      expect(cam.confirm(alice, c)).toBeUndefined()
+    }
+    const c = cam.begin(alice)!
+    expect(cam.stage(alice, c, 'one', { ...itemB, member: bob })).toBe(false)
+    expect(cam.stage(alice, c, 'one', itemB)).toBe(false)
+    for (const reason of ['timeout', 'revoke']) {
+      if (reason === 'revoke') cam.start(alice)
+      const d = cam.begin(alice)!
+      cam.stage(alice, d, 'valid', itemB)
+      cam.verify(alice, d, itemB)
+      cam.endSpeech(alice, d)
+      expect(cam.preview(alice)?.code).toBe(itemB.code)
+      if (reason === 'revoke') permitted = false
+      else clock += 900_000
+      expect(cam.confirm(alice, d)).toBeUndefined()
+    }
+    await rt.idle()
+    expect(host.deliveries.mock.calls).toHaveLength(0)
+    for (const key of [a,b,c]) {
+      expect(rt.store.triggers.get(personalTrigger(alice, 'cam:'+key.requestId, '').id)).toBeUndefined()
+      expect(rt.store.get(KV.camReceipt(key.requestId))).toBeUndefined()
+    }
+  } finally { await host.stop() }
+})
+
+it('rolls back a failed camera intake, collapses ten confirmations and survives two SQLite restarts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cam-confirm-'))
+  let host: Host | undefined
+  const access = (id: string) => [alice, bob].includes(id)
+  try {
+    host = await startPersonal([alice,bob], dir)
+    const {login,http} = personalHttp(host)
+    const ca = await login(alice), cb = await login(bob)
+    const rt = host.runtime
+    const ctrl = new CameraDrafts(rt.store, rt.portal, access)
+    ctrl.start(alice)
+    expect(ctrl.start(bob)).toBeUndefined()
+    const a = ctrl.begin(alice)!
+    ctrl.stage(alice, a, 'first', itemA)
+    const b = ctrl.begin(alice)!
+    ctrl.stage(alice, b, 'second', itemB)
+    ctrl.endSpeech(alice, b)
+    ctrl.verify(alice, b, itemB)
+    ctrl.verify(alice, a, itemA)
+    expect(ctrl.confirm(alice,b)).toBeUndefined()
+    const preview = ctrl.preview(alice)!
+    expect(preview).toMatchObject(itemB)
+    const proof = preview.proof
+    expect(ctrl.confirm(bob, proof)).toBeUndefined()
+    expect(ctrl.confirm(alice, { ...proof, text: '改成 A' })).toBeUndefined()
+    const requestId = 'cam:' + proof.requestId
+    expect((await http(alice, 'tasks', ca, 'POST', {requestId,text:'占用'})).status).toBe(400)
+    expect(() => rt.store.atomic(() => {
+      expect(ctrl.confirm(alice, proof)).toBeTruthy()
+      throw new Error('rollback')
+    })).toThrow('rollback')
+    expect(rt.store.triggers.get(personalTrigger(alice,requestId,'').id)).toBeUndefined()
+    expect(rt.store.get(KV.camReceipt(proof.requestId))).toBeUndefined()
+    const all = await Promise.all(Array.from({length:10}, async () => ctrl.confirm(alice, proof)))
+    const receipt = all[0]!
+    expect(receipt.owner).toBe(alice)
+    expect(all.every(r => r?.triggerId === receipt.triggerId)).toBe(true)
+    expect(ctrl.confirm(bob,proof)).toBeUndefined()
+    expect(ctrl.confirm(alice,{...proof,revision:proof.revision+1})).toBeUndefined()
+    const text = rt.store.triggers.get(receipt.triggerId)!.text
+    expect(text).toContain('7534')
+    expect(text).not.toContain('2816')
+    await host.stop()
+    host = undefined
+
+    host = await startRuntime(undefined, { portal:true, stateDir:dir })
+    const r2 = host.runtime
+    const restored = new CameraDrafts(r2.store, r2.portal, access)
+    expect(restored.confirm(bob, proof)).toBeUndefined()
+    expect(restored.confirm(alice, proof)).toEqual(receipt)
+    await r2.pump()
+    await r2.idle()
+    const router = r2.store.get(KV.members.session(alice))!
+    const verdict = await host.runTool(router, 'orchestrator_route', { decisions: [
+      {kind:'accept', trigger_id:receipt.triggerId, title:text, worktree_name:'cam-list', acknowledgement:'已接单'},
+    ] })
+    const [decision] = verdict.results as {ticket?: {ticket_id:string}}[]
+    const id = decision!.ticket!.ticket_id
+    await r2.idle()
+    await host.runTool(workerSessionId(id), 'orchestrator_report',
+      {state:'ready',summary:'紫薯燕麦糊 7534',human_action:null})
+    workerIdle(host, workerSessionId(id))
+    await r2.idle()
+    await host.stop()
+    host = undefined
+
+    host = await startRuntime(undefined, { portal:true, stateDir:dir })
+    const r3 = host.runtime
+    expect(new CameraDrafts(r3.store,r3.portal,access).confirm(alice,proof)).toEqual(receipt)
+    const api = personalHttp(host)
+    expect((await api.state(alice,ca)).tasks).toEqual([expect.objectContaining({ id,
+      summary:'紫薯燕麦糊 7534', ended:'completed' })])
+    expect((await api.state(bob,cb)).tasks).toEqual([])
+  } finally {
+    try { await host?.stop() } finally { rmSync(dir, { recursive:true, force:true }) }
+  }
+}, 40_000)

@@ -366,6 +366,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/devices/types.ts` | Device identity, access, capabilities and API shapes |
 | `src/app/devices/registry.ts` | Device pairing, mDNS peer tracking and host-side MCP authorization |
 | `src/app/devices/ws-gateway.ts` | Paired LAN WebSocket transport, MCP and independently switched voice callbacks |
+| `src/app/cam-drafts.ts` | Offline camera revision, confirmation and atomic personal intake contract, no live route |
+| `src/app/devices/pineacam.ts` | Authenticated camera sessions, single-frame uploads and playback interruption |
+| `src/app/devices/harness-mcp.ts` | Device-authenticated Streamable HTTP MCP bridge and member-confirmed candidate drafts for O5 Harness |
 | `src/app/devices/http-mcp-driver.ts` | Client for external device MCP services over Streamable HTTP |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
@@ -390,6 +393,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/voice/pcm.ts` | PCM16 framing and bounded voice activity detection |
 | `src/sources/voice/ambient.ts` | Room address gating, ephemeral speaker state and delegation to CoNest |
 | `src/sources/voice/live.ts` | GPT-Live primary WebSocket transport and paced PCM transfer |
+| `src/sources/voice/map-camera.ts` | MAP o5 duplex audio/video and single-image packaging label recognition |
 | `src/sources/voice/analysis.ts` | Bounded IPC from room sessions to the local acoustic process |
 | `src/sources/voice/sherpa-worker.ts` | Local speech recognition, speaker diarization and temporary speaker matching |
 | `src/sources/host.ts` | `SourceHost`, `SourceContext`, `Health`, `health` and the fixed health texts |
@@ -441,6 +445,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/weixin.ts` | Pinned Weixin accounts: independent polling, member message routing, atomic intake/cursor, original-account outbox and uncertain-send guards |
 | `src/sources/weixin-config.ts` | Validated member directory and account bindings shared by the Source, host and initializer |
 | `src/sources/personal.ts` | Authenticated personal-web task input and browser mailbox through the original Engine/outbox |
+| `src/sources/formula.ts` | Continuous video-stream formula-making detector and OpenBMB two-stage (`MiniCPM-V-4.7-1B` + `MiniCPM-V-4.7-35B-A3B`) scoop counter |
+| `src/app/devices/formula-ingress.ts` | Device-authenticated `/lan/stream/formula` ingress turning verified formula events into idempotent CoNest personal Triggers |
 | `src/app/weixin-setup.ts` | Initializes a fresh single-owner Store with GitHub/Feishu disabled, explicit Weixin admission and one worker; refuses existing databases |
 | `src/weixin-setup.ts` | Executable wrapper for the fresh Weixin Runtime setup command |
 | `src/m0/cli.ts` | Opt-in M0 commands for real model, QR login, private-message transport, local status and machine diagnostics; separate from the SuperAgent plugin |
@@ -512,6 +518,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/offline-im.spec.ts` | Feishu, Weixin and QQ transport substitutes driving real Source admission, private routing, replay and outbox replies |
 | `tests/lan-discovery.spec.ts` | LAN service identity, discovery, updates and withdrawal |
 | `tests/offline-lan-devices.spec.ts` | Device pairing and MCP, optional LAN startup recovery, hot voice switching, mock GPT-Live, and guest pickup and ticket recovery |
+| `tests/offline-pineacam.spec.ts` | Camera profile isolation, current-frame checks, audio resampling and interruption replay |
+| `tests/offline-harness-mcp.spec.ts` | O5 Harness Streamable HTTP MCP protocol, device auth, candidate revision fencing, member confirmation and tenant isolation |
+| `tests/offline-formula-source.spec.ts` | Continuous formula video-stream detection, OpenBMB funnel state machine, `/lan/stream/formula` device auth, tenant isolation and idempotent CoNest Trigger intake |
 | `tests/offline-private-turns.spec.ts` | Private-chat collection, correction, revision fencing and replay through the Runtime and SQLite |
 | `tests/group-identity.spec.ts` | Live Feishu group sender matching for ten same-named members, identity proof, scope checks and revocation |
 | `tests/group-address.spec.ts` | Feishu group recipient priority, concurrent delivery, semantic silence, and direct replies through the Runtime |

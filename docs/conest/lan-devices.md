@@ -2,6 +2,8 @@
 
 本文档记录 CoNest 局域网设备子系统的解耦分层设计、已落地的代码模块边界、安全约束及网络前提。术语遵循根目录 [CONTEXT.md](../../CONTEXT.md)（**一位成员就是一个独立租户**）。
 
+松果CAM 通过专用 TLS 网关支持按次授权的实时音视频对话，参见[安装、通话与验收记录](pineacam-live.md)、[分阶段开发方案](pineacam-implementation-plan.md)及[早期模型评估](pineacam-evaluation.md)。
+
 ---
 
 ## 1. 模块解耦分层
