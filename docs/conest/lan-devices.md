@@ -16,7 +16,8 @@
 | [`src/app/devices/registry.ts`](../../src/app/devices/registry.ts) | **通用设备注册与多租户权限中心**：在现有 SQLite `Store`（`KV.devices.*`）中统一管理设备档案、5 分钟有效的 6 位配对码、SHA-256 令牌摘要、OpenClaw 式能力快照审批（`approvedTools` / `pendingTools`）、DHCP IP 漂移自动刷新与宿主级权限校验 |
 | [`src/app/devices/ws-gateway.ts`](../../src/app/devices/ws-gateway.ts) & [`http-mcp-driver.ts`](../../src/app/devices/http-mcp-driver.ts) | **双模设备连接与 MCP 协议驱动**：独立于 `:3088` DSH 管理端的 `/lan/ws` 网关（多路复用配对握手、Bearer 认证、端侧 MCP JSON-RPC 2.0 `tools/list` / `tools/call` 与二进制 PCM 音频流），以及面向外部智能家居中枢（如 Home Assistant `mcp_server`）的 Streamable HTTP MCP 客户端 |
 | [`src/app/tools/devices.ts`](../../src/app/tools/devices.ts) | **智能体工具桥接**：向成员私有前台（Router）与工单执行器（Worker）注入固定低开销的 `lan_device_list` 与 `lan_device_call` 两个网关工具，由宿主根据当前会话所属成员动态解析可见设备与可控能力 |
-| [`src/sources/voice.ts`](../../src/sources/voice.ts) & [`voice-terminal/`](../../voice-terminal) | **语音终端渠道与 Android 客户端（v0.8）**：消费具备 `voice` 能力的个人专属设备会话，将语音分段转写送入该成员私有路由与共享工单队列，并回传 `voice_state`、`tool_progress`、`subtitle` 与 16 kHz PCM 音频；Android 客户端内置 `NsdManager` 自动发现、`PinnedTls` 自签证书指纹固定校验、大号像素 6 位配对码展示、播放回声门控、多轮自动恢复聆听、无音频字幕本机 `TextToSpeech` 16 kHz PCM 回退与 5 项端侧 MCP 工具（含主动播报 `self.audio.speak`） |
+| [`src/sources/voice.ts`](../../src/sources/voice.ts) & [`voice-terminal/`](../../voice-terminal) | **全双工语音终端与 Android 客户端（v0.9）**：消费具备 `voice` 能力的配对终端会话，按 `SurfaceIdentityResolver` 统一区分个人专属（`member`）与共享房间（`public`）身份并运行全双工语音快回复；Android 客户端内置 `NsdManager` 自动发现、`PinnedTls` 自签证书指纹固定校验、大号像素 6 位配对码展示、播放回声门控、多轮自动恢复聆听、无音频字幕本机 `TextToSpeech` 回退与 5 项端侧 MCP 工具（含主动播报 `self.audio.speak`） |
+| [`src/ingress/device-events.ts`](../../src/ingress/device-events.ts) & [`src/app/devices/event-ingress.ts`](../../src/app/devices/event-ingress.ts) | **通用设备/视觉事件层（独立于 HCI 语音/文字快回复）**：支持配对的 `vision` / `pineacam` 设备通过 `POST /lan/events` 与 `POST /lan/events/:eventType` 上报任意生活/照护事件（如 `water_prep`、`baby_food_prep`、`formula_prep` 等），自动拼装同类型与同分类当日时间线并提交 CoNest 诊断汇总 |
 
 ---
 
@@ -71,4 +72,34 @@ lanAdvertise: true
 
 - **Linux Docker（`network_mode: host`）**：容器与宿主机共享物理网卡，非 root 用户可直接收发 `UDP 5353` mDNS 组播与 `:18765` WebSocket，需宿主机防火墙放行对应局域网端口。
 - **Windows 11 + WSL2**：默认 NAT 模式会隔离局域网组播。需在 `%USERPROFILE%\.wslconfig` 配置 `networkingMode=mirrored` 并放行 Windows 防火墙局域网入站规则，手机和家电才能与 WSL2 内的 CoNest 互通 mDNS 与 WebSocket。
-- **当前边界**：离线回归已通过 `MemoryLanNetwork`、真实本地 WebSocket 网关、模拟 HTTP MCP 家电中枢与合成语音提供方完成全链路验证；真实云端/本地语音转写合成（`VoiceSpeechProvider` 生产模型绑定）及 N100 局域网多真机长时运行仍需现场接入与实测。
+- **当前边界**：离线回归已通过 `MemoryLanNetwork`、真实本地 WebSocket 网关、模拟全双工语音上游、模拟 HTTP MCP 家电中枢与通用设备事件入口完成全链路验证；旧私有 `VAD → ASR → 文本 Router → TTS` 路径已移除（见 [ADR 0002](../adr/0002-interaction-surface-and-identity.md)）。N100 局域网多真机长时运行仍需现场接入与实测。
+
+---
+
+## 4. 后续演进与待落地技术需求（设计提案）
+
+以下为当前已对齐但**尚未落地实现**的技术需求，落地前不得描述为现有能力：
+
+### 4.1 手机 App（`voice-terminal`）复用松果端侧全双工 + CoNest MCP 桥接
+
+- **目标**：让 Android / 后续 iOS 手机 App 与松果 CAM 共享同一套“端侧全双工语音快回复 + CoNest `/lan/mcp` 慢核桥接 + 统一前置身份”架构，解决现有 `/lan/ws` 播放期间依赖 240ms 回声门控、无法边播边说话自然打断的体验瓶颈。
+- **服务端改动需求**：
+  - 将 [HarnessMcpBridge](../../src/app/devices/harness-mcp.ts)（`/lan/mcp` 与 `/lan/tools/*`）的设备能力校验从仅限 `pineacam` 放宽为同时接受 `voice` 与 `pineacam` 终端（仍拒绝纯 `vision` 或未授权设备），使手机 App 与松果 CAM 无需区分硬件类型即可共用 MCP 桥接；
+  - 复用 `SurfaceIdentityResolver` 的前置身份分级（个人空间配对的手机解析为 `member`，管理后台配对的共享平板/旧手机解析为 `public`），并保持共享物理终端的草稿确认安全护栏。
+- **手机端改动需求**：
+  - 保留 `voice-terminal` 现有的 `LanLocator`（mDNS `_conest._tcp.local.`）+ `PinnedTls` + 6 位配对码流程获取 CoNest `Bearer token`；
+  - 语音快回复层改为直连全双工语音模型（如 OpenBMB O5 Realtime / GPT-Realtime），直接利用移动端系统级硬件回声消除（Android `AudioManager.MODE_IN_COMMUNICATION` + `AcousticEchoCanceler` / WebRTC AEC3，iOS `VoiceProcessingIO`）实现随时出声打断；
+  - 任务升级时由全双工模型通过同一把 `Bearer token` 调用 CoNest `/lan/mcp`（草稿暂存或受权个人提交）；若手机端后续新增拍照/传感器事件采集，同样复用该 `Bearer token` 上报至通用 `POST /lan/events`。
+
+### 4.2 局域网设备零配置发现与入网体验补齐（不引入重型底层协议）
+
+- **mDNS TXT 路由字段补全**：在 `_conest._tcp.local.` 的公开 TXT 记录中补充 `mcp=/lan/mcp` 与 `events=/lan/events`（严禁包含凭证或成员标识），使端侧自动发现后一步获知全部接入端点。
+- **松果 CAM 端自动配对引导**：补齐板端 mDNS 发现 `_conest._tcp.local.` → 连接 `/lan/ws` 申请 6 位配对码并在屏幕展示 → 接收 `paired` 自动持久化 `token` 与 `serverId`，彻底消除手工填 IP 与密钥。
+- **带摄像头设备反向扫码配对（防 mDNS 丢包兜底）**：支持由个人空间（`private`）或管理后台（`household`）生成短时效二维码，包含局域网 URL、TLS 指纹 `fp` 与一次性配对令牌；CAM 或手机摄像头扫码即可一次完成服务发现、证书信任固定与个人/公共身份绑定，不受路由器组播隔离限制；无屏幕/无摄像头设备可补极轻量 UDP 局域网探索包兜底。
+- **前端能力标签补全**：在个人空间与管理后台设备卡片上补充展示 `vision` 与 `pineacam` 能力标签。
+
+### 4.3 第三方智能家电发现与双向事件桥接（借力 Home Assistant 生态）
+
+- **边界原则**：不在 CoNest 核心中重造各厂商底层发现与控制协议（如米家 MiIO、Zigbee、BLE、Matter、ESPHome 原生协议），保持 N100 轻量化定位。
+- **Home Assistant 双向桥接**：在已有的 `_home-assistant._tcp` mDNS 发现与 HA MCP 下行控制基础上，规划可选的 HA WebSocket 事件桥接，将用户勾选关注的 HA 传感器/家电状态变更（如恒温壶水温就绪、温湿度异常、门磁开关）转换为通用 `DeviceEventIngress` 事件，与松果 CAM 视觉事件汇入同一条个人空间时间线。
+- **可选 HA MQTT Discovery 插件**：面向未部署完整 HA 但使用 Zigbee2MQTT / Tasmota / ESPHome 等开源硬件的家庭，后续可按插件方式支持订阅标准 `homeassistant/<component>/<id>/config` 发现主题，自动映射为 CoNest 可控设备与事件源。

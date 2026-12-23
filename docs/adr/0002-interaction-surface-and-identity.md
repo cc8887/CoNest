@@ -56,4 +56,6 @@ CoNest 的对话入口统一为 **交互层（Fast Surface）↔ 权威慢核（
 
 - **语音层完全收敛**：私有配对的局域网语音终端与客厅共享语音终端统一运行全双工语音模型，只在前置身份解析与升级策略上分化（`member` 直达个人空间，`public` 走取件码或草稿确认）。
 - **新增渠道成本大幅下降**：后续接入抖音、钉钉或新语音硬件时，只需声明 `SurfaceDescriptor` 并接入 `SurfaceIdentityResolver`，无需重复发明身份判定与公共回退逻辑。
-- **后续可选演进**：若未来需要在共享物理终端上做“对话前动态认人”（如本地声纹识别、NFC/扫码临时切换身份、或端侧成员选择），只需在 `SurfaceIdentityResolver` 增加一种新的 `IdentityVerification` 来源，并在无法确认身份时继续默认回落 `public`，不改动慢核与隔离不变量。
+- **后续可选演进**：
+  - 若未来需要在共享物理终端上做“对话前动态认人”（如本地声纹识别、NFC/扫码临时切换身份、或端侧成员选择），只需在 `SurfaceIdentityResolver` 增加一种新的 `IdentityVerification` 来源，并在无法确认身份时继续默认回落 `public`，不改动慢核与隔离不变量。
+  - 手机 App（`voice-terminal`）复用松果端侧全双工 + `/lan/mcp` 桥接、mDNS/扫码零配置入网以及 Home Assistant 双向事件桥接的待落地技术需求，统一记录于 [lan-devices.md](../conest/lan-devices.md#4-后续演进与待落地技术需求设计提案)。
