@@ -24,9 +24,18 @@ CoNest 的对话入口统一为 **交互层（Fast Surface）↔ 权威慢核（
 
 - **强制不变量**：[SurfaceRegistry](../../src/ingress/surface.ts) 要求 `text` 只能配 `llm`，`voice` 只能配 `full_duplex_voice`。
 - **删除旧私有语音拼接路径**：彻底移除 `VoiceSurface` 中的 `VoiceSpeechProvider`（`transcribe` / `synthesize`）、`voiceChannel`、`liveDevices`、`submitUtterance`、`onUtteranceText` 与旧 TTS 流式回传。
-- **剥离视觉感知**：视觉事件管道（如 `FormulaIngress`）明确位于 HCI `SurfaceRegistry` 之外，作为独立环境事件源按需触发 CoNest 工单。
+- **剥离视觉感知**：视觉/设备感知管道明确位于 HCI `SurfaceRegistry` 之外，作为独立通用事件层按需触发 CoNest 工单。
 
-### 2. 统一前置身份校验模型（`SurfacePrincipal` + `IdentityFallbackPolicy`）
+### 2. 通用设备/视觉事件层（非冲奶专用）
+
+为了承载松果 CAM 等硬件未来可能识别的任意生活与照护事件（如 `water_prep` 准备水、`baby_food_prep` 准备辅食、`formula_prep` 冲奶、用药、家居环境告警等），视觉事件入口统一抽象为 [device-events.ts](../../src/ingress/device-events.ts) + [event-ingress.ts](../../src/app/devices/event-ingress.ts)：
+
+- **独立设备能力标识**：`DeviceSurface` 扩展为 `'voice' | 'vision' | 'pineacam'`，支持纯视觉传感器设备独立配对（同时向后兼容已有 `pineacam` 设备）。
+- **统一事件入口与契约**：提供 `POST /lan/events` 与 `POST /lan/events/:eventType`，接受包含 `eventType`、`category`、`summary`、`payload`/`metrics`、`evidence` 的清洗后通用事件信封，无需为新事件类型新增服务端端点或单独工单表。
+- **跨事件当日时间线**：自动按 `eventType` 与 `category`（如同属 `feeding` 的“准备水 → 冲奶 → 准备辅食”）拼装当日关联历史和事件间隔注入 Trigger，交由 CoNest 慢核做跨事件诊断与汇总，并在个人空间通过 `GET /t/<memberId>/api/events` 统一展示与过滤。
+- **向后兼容**：既有冲奶专用端点 `/lan/events/formula` 与流式检测 `/lan/stream/formula` 保留为特化适配器，并将落盘记录自动镜像至通用 `deviceEvents` 时间线。
+
+### 3. 统一前置身份校验模型（`SurfacePrincipal` + `IdentityFallbackPolicy`）
 
 在任何快回复引擎或慢核升级执行前，宿主通过 [SurfaceIdentityResolver](../../src/app/surface-identity.ts) 将传输层凭据统一解析为三类主体：
 

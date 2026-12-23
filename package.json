@@ -54,7 +54,7 @@
     "pineacam:wifi": "node --experimental-transform-types scripts/pineacam-live.mjs --wifi",
     "pineacam:live": "node --experimental-transform-types scripts/pineacam-live.mjs",
     "pineacam:harness": "node --experimental-transform-types scripts/o5-harness-bridge.mjs",
-    "test:offline": "vitest run tests/offline-personal.spec.ts tests/offline-group-address.spec.ts tests/offline-group-collaboration.spec.ts tests/offline-im.spec.ts tests/offline-proactive-private.spec.ts tests/offline-private-turns.spec.ts tests/offline-lan-devices.spec.ts tests/offline-pineacam.spec.ts tests/offline-harness-mcp.spec.ts tests/offline-formula-source.spec.ts tests/offline-interaction-surface.spec.ts",
+    "test:offline": "vitest run tests/offline-personal.spec.ts tests/offline-group-address.spec.ts tests/offline-group-collaboration.spec.ts tests/offline-im.spec.ts tests/offline-proactive-private.spec.ts tests/offline-private-turns.spec.ts tests/offline-lan-devices.spec.ts tests/offline-pineacam.spec.ts tests/offline-harness-mcp.spec.ts tests/offline-formula-source.spec.ts tests/offline-interaction-surface.spec.ts tests/offline-device-events.spec.ts",
     "test:local-mock": "pnpm build && node scripts/mock-runtime.mjs",
     "test:voice:mock": "pnpm build && node scripts/mock-voice-runtime.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm build"

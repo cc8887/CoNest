@@ -68,6 +68,7 @@ import { BonjourLanDiscovery, type LanDiscovery } from '../infra/lan-discovery.t
 import { DeviceRegistry } from './devices/registry.ts'
 import { HarnessMcpBridge } from './devices/harness-mcp.ts'
 import { FormulaIngress } from './devices/formula-ingress.ts'
+import { DeviceEventIngress } from './devices/event-ingress.ts'
 import { configuredOpenBmbFormulaProvider, type FormulaVisionProvider } from '../sources/formula.ts'
 import type { HttpMcpDriver } from './devices/http-mcp-driver.ts'
 import { LanGatewayServer } from './devices/ws-gateway.ts'
@@ -115,6 +116,7 @@ export class Runtime extends Service implements SourceHost {
   readonly surfaceIdentity: SurfaceIdentityResolver
   readonly surfaces: SurfaceRegistry
   readonly harnessMcp: HarnessMcpBridge
+  readonly deviceEvents: DeviceEventIngress
   readonly formulaIngress: FormulaIngress
   readonly lanDiscovery?: LanDiscovery
   readonly lanGateway?: LanGatewayServer
@@ -140,6 +142,7 @@ export class Runtime extends Service implements SourceHost {
     voiceFrameIntervalMs?: number; voiceAnalyzer?: VoiceAnalyzerFactory
     voiceLiveEndpoint?: string; voiceLiveKey?: () => string | undefined
     formulaProvider?: FormulaVisionProvider; formulaSubscriber?: (deviceId: string) => string | undefined
+    eventSubscriber?: (deviceId: string) => string | undefined
   } = {}) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -385,18 +388,26 @@ export class Runtime extends Service implements SourceHost {
         receive: trigger => passes.receive(trigger), requestPass: () => passes.request() }, adapters.weixin, { pollMs: adapters.bindingPollMs })
       const harnessMcp = this.harnessMcp = new HarnessMcpBridge({ store, devices, identity: surfaceIdentity, portal: this.portal })
       this.disposers.push(surfaces.register(harnessMcp.descriptor))
+      const deviceEvents = this.deviceEvents = new DeviceEventIngress({
+        store,
+        devices,
+        identity: surfaceIdentity,
+        portal: this.portal,
+        resolveSubscriber: adapters.eventSubscriber ?? adapters.formulaSubscriber,
+      })
       const formulaIngress = this.formulaIngress = new FormulaIngress({
         store,
         devices,
         portal: this.portal,
+        deviceEvents,
         provider: adapters.formulaProvider ?? configuredOpenBmbFormulaProvider(),
-        resolveSubscriber: adapters.formulaSubscriber,
+        resolveSubscriber: adapters.formulaSubscriber ?? adapters.eventSubscriber,
         onError: error => report(error),
       })
       this.disposers.push(() => { formulaIngress.dispose() })
       if (machine.portal) {
         this.disposers.push(sources.register(personalKind(id => !!WeixinConfigSchema.parse(store.settings().sources.weixin?.config ?? {}).members?.some(member => member.id === id && member.status === 'active'))))
-        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests, harnessMcp, formulaIngress)
+        this.portalServer = new PortalServer(this.portal, machine.portal, groupIdentity, followUpAuthorization, devices, guests, harnessMcp, formulaIngress, deviceEvents)
       }
       const voice = this.voiceSurface = new VoiceSurface({
         store, members, devices, identity: surfaceIdentity, guests, lifetime: this.lifetime,
@@ -431,6 +442,7 @@ export class Runtime extends Service implements SourceHost {
           health: this.lanHealth,
           pineacam: machine.lan.certFile ? configuredPineacam() : undefined,
           harnessMcp,
+          deviceEvents,
           formulaIngress,
         })
         this.disposers.push(this.lanGateway.subscribeVoice(voice.attachSession))

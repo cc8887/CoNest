@@ -160,8 +160,9 @@ export class DeviceRegistry {
     }
     if (!code) throw new Error('Could not allocate pairing code')
     const expiresAt = this.now() + PAIRING_TTL_MS
-    const surfaces: DeviceSurface[] = input.surfaces?.includes('pineacam') ? ['pineacam'] :
-      input.surfaces?.includes('voice') ? ['voice'] : []
+    const surfaces: DeviceSurface[] = input.surfaces?.includes('pineacam')
+      ? ['pineacam']
+      : [...new Set((input.surfaces ?? []).filter((s): s is DeviceSurface => s === 'voice' || s === 'vision'))]
     const tools = sanitizeDeviceTools(input.tools)
     const entry: PendingPairing = {
       code,

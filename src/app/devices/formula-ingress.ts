@@ -23,6 +23,7 @@ import {
 } from '../../sources/formula.ts'
 import type { Portal } from '../portal.ts'
 import type { Store } from '../store.ts'
+import type { DeviceEventIngress } from './event-ingress.ts'
 import type { DeviceRegistry } from './registry.ts'
 import type { LanDeviceRecord } from './types.ts'
 
@@ -52,6 +53,7 @@ export interface FormulaIngressOptions {
   readonly store: Store
   readonly devices: DeviceRegistry
   readonly portal?: Pick<Portal, 'submit'>
+  readonly deviceEvents?: Pick<DeviceEventIngress, 'recordMirroredEvent'>
   readonly provider?: FormulaVisionProvider
   /** Optional explicit subscriber resolver for non-private (`household`/`shared`) cameras. */
   readonly resolveSubscriber?: (deviceId: string) => string | undefined
@@ -101,6 +103,7 @@ export class FormulaIngress {
   private readonly store: Store
   private readonly devices: DeviceRegistry
   private readonly portal?: Pick<Portal, 'submit'>
+  private readonly deviceEvents?: Pick<DeviceEventIngress, 'recordMirroredEvent'>
   private readonly provider?: FormulaVisionProvider
   private readonly resolveSubscriber?: (deviceId: string) => string | undefined
   private readonly sessionTiming?: FormulaIngressOptions['sessionTiming']
@@ -112,6 +115,7 @@ export class FormulaIngress {
     this.store = options.store
     this.devices = options.devices
     this.portal = options.portal
+    this.deviceEvents = options.deviceEvents
     this.provider = options.provider
     this.resolveSubscriber = options.resolveSubscriber
     this.sessionTiming = options.sessionTiming
@@ -201,6 +205,27 @@ export class FormulaIngress {
         recordedAt: new Date().toISOString(),
       }
       this.store.set(KV.formula.event(event.eventId), committed)
+      this.deviceEvents?.recordMirroredEvent(memberId, triggerId, {
+        eventId: event.eventId,
+        eventType: 'formula_prep',
+        category: 'feeding',
+        title: '冲奶',
+        summary: `冲奶 ${event.formulaGrams}g（${event.scoopCount} 勺，${event.gramsPerScoop}g/勺）${event.brandHint ? ` · ${event.brandHint}` : ''}`,
+        deviceId: event.deviceId,
+        deviceName: event.deviceName,
+        occurredAt: event.startedAt,
+        endedAt: event.endedAt,
+        localTime: event.localTime,
+        confidence: event.confidence,
+        payload: {
+          scoopCount: event.scoopCount,
+          gramsPerScoop: event.gramsPerScoop,
+          formulaGrams: event.formulaGrams,
+          audited: event.audited,
+          ...(event.brandHint ? { brandHint: event.brandHint } : {}),
+        },
+        ...(event.uncertaintyNote ? { uncertaintyNote: event.uncertaintyNote } : {}),
+      })
       return { record: committed, daily }
     })
     if (committedResult) this.onRecord?.(committedResult.record)

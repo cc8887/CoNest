@@ -149,7 +149,8 @@ export function subagentRuntime(agents: Map<string, FakeAgent>) {
 export async function startRuntime(seed?: (store: Store) => void, options: { database?: string; stateDir?: string; members?: readonly string[]; portal?: boolean;
   lan?: boolean | Machine['lan']; lanDiscovery?: LanDiscovery; httpMcp?: HttpMcpDriver; voiceFrameIntervalMs?: number;
   voiceAnalyzer?: VoiceAnalyzerFactory; voiceLiveEndpoint?: string; voiceLiveKey?: () => string | undefined;
-  formulaProvider?: FormulaVisionProvider; formulaSubscriber?: (deviceId: string) => string | undefined;
+  formulaProvider?: FormulaVisionProvider; formulaSubscriber?: (deviceId: string) => string | undefined
+  eventSubscriber?: (deviceId: string) => string | undefined;
   requireFollowUpApproval?: boolean;
   existingSessions?: ReadonlyMap<string, string>;
   weixin?: WeixinClient; llmStream?: Context['llm']['stream']; qq?: Omit<OctopTransportOptions, 'accountId'>; qqTransport?: QqTransportFactory;
@@ -308,7 +309,8 @@ export async function startRuntime(seed?: (store: Store) => void, options: { dat
       lanDiscovery: options.lanDiscovery, httpMcp: options.httpMcp,
       voiceFrameIntervalMs: options.voiceFrameIntervalMs, voiceAnalyzer: options.voiceAnalyzer,
       voiceLiveEndpoint: options.voiceLiveEndpoint, voiceLiveKey: options.voiceLiveKey,
-      formulaProvider: options.formulaProvider, formulaSubscriber: options.formulaSubscriber })
+      formulaProvider: options.formulaProvider, formulaSubscriber: options.formulaSubscriber,
+      eventSubscriber: options.eventSubscriber })
   await runtime.ready
   runtime.sources.register(options.feishuReply ? createFeishuKind(options.feishuReply) : feishuKind)
   runtime.sources.register(githubKind)

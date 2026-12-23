@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import type { OperatorDevicesView, PersonalSpace, PersonalTask, PersonalView, RegistrationView } from '../app/portal-types.ts'
 import type { LanDeviceView } from '../app/devices/types.ts'
 import type { HarnessDraftView } from '../app/devices/harness-mcp.ts'
-import type { FormulaMemberSummary } from '../app/devices/formula-ingress.ts'
+import type { DeviceEventMemberSummary } from '../app/devices/event-ingress.ts'
 import type { PerformanceMetric, PerformanceView, PerformanceWindow } from '../app/performance-types.ts'
 import type { VoiceGuests } from '../app/voice-guests.ts'
 import css from './portal.css?raw'
@@ -399,23 +399,24 @@ const harnessCategories: Record<HarnessDraftView['category'], string> = {
   task: '个人任务',
 }
 
-function FormulaSummarySection({ base }: { base: string }) {
-  const load = useCallback(() => request<FormulaMemberSummary>(`${base}/formula/summary`), [base])
+function DeviceEventsSection({ base }: { base: string }) {
+  const load = useCallback(() => request<DeviceEventMemberSummary>(`${base}/events`), [base])
   const { data } = useData(load, true, 3000)
   if (!data || !data.events.length) return null
+  const typeSummary = Object.entries(data.todayByType).map(([type, count]) => `${type} ${count}次`).join(' · ')
   return <section className="task-section">
     <div className="section-heading">
-      <h2>冲奶记录与诊断汇总</h2>
-      <span className="hint">{data.todayDate} · 今日 {data.todayCount} 次 · 共 {data.todayGrams}g</span>
+      <h2>设备感知记录与诊断汇总</h2>
+      <span className="hint">{data.todayDate} · 今日 {data.todayCount} 条{typeSummary ? `（${typeSummary}）` : ''}</span>
     </div>
     {data.events.map(ev => <article className="task-row" key={ev.eventId}>
       <div className="task-main">
         <span className={`task-stage ${ev.ticketStage === 'completed' ? 'stage-ended' : 'stage-working'}`}>
-          {ev.formulaGrams}g · {ev.scoopCount} 勺（{ev.gramsPerScoop}g/勺）{ev.ticketStage === 'completed' ? ' · 已汇总' : ' · 诊断中'}
+          {ev.title} · {ev.category}{ev.ticketStage === 'completed' ? ' · 已汇总' : ' · 诊断中'}
         </span>
-        <h3>{ev.localTime} · 冲奶 {ev.formulaGrams}g{ev.brandHint ? `（${ev.brandHint}）` : ''}</h3>
+        <h3>{ev.localTime} · {ev.summary}</h3>
         <p>{ev.diagnosisSummary || (ev.uncertaintyNote ? `视觉提示：${ev.uncertaintyNote}` : 'CoNest 正在生成诊断汇总…')}</p>
-        <time>{ev.deviceName} · 置信度：{ev.confidence === 'high' ? '高' : ev.confidence === 'medium' ? '中' : '低'}{ev.audited ? '（已二轮复核）' : ''}</time>
+        <time>{ev.deviceName} · 置信度：{ev.confidence === 'high' ? '高' : ev.confidence === 'medium' ? '中' : '低'}</time>
       </div>
     </article>)}
   </section>
@@ -494,7 +495,7 @@ function Tenant() {
       {!member.bound && <div className="connect-banner"><div><strong>把微信也连接进来</strong><p>网页和微信中的任务属于同一个个人空间。</p></div><button className="secondary" onClick={() => setTab('wechat')}>去扫码绑定</button></div>}
       <section className="composer"><h2>新任务</h2><form onSubmit={event => void submit(event)}><label className="sr-only" htmlFor="new-task">描述需要处理的事情</label><textarea id="new-task" placeholder="例如：帮我整理明天出行前的准备清单…" required maxLength={8000} value={text} onChange={event => setText(event.target.value)} rows={3} />
         <div className="composer-footer"><span>定时任务请注明首次执行时间、时区和是否重复</span><button disabled={busy}>{busy ? '提交中…' : '提交任务 →'}</button></div></form></section>
-      <FormulaSummarySection base={base} />
+      <DeviceEventsSection base={base} />
       <HarnessDraftsSection base={base} onConfirmed={reload} onNotice={text => setNotice(text)} />
       <section className="task-section"><div className="section-heading"><h2>定时任务</h2><span className="hint">{data.schedules.length} 个待执行</span></div>
         {data.schedules.map(schedule => <article className="task-row" key={schedule.id}><div className="task-main"><h3>{schedule.title}</h3>

@@ -19,6 +19,8 @@ import type { DeviceSurface } from './types.ts'
 import type { CamSession, PineacamGateway } from './pineacam.ts'
 import type { HarnessMcpBridge } from './harness-mcp.ts'
 import type { FormulaIngress } from './formula-ingress.ts'
+import type { DeviceEventIngress } from './event-ingress.ts'
+import { isValidEventTypeSlug } from '../../ingress/device-events.ts'
 
 export interface LanGatewayConfig {
   readonly host: string
@@ -99,6 +101,7 @@ export class LanGatewayServer {
       pineacam?: PineacamGateway
       harnessMcp?: HarnessMcpBridge
       formulaIngress?: FormulaIngress
+      deviceEvents?: DeviceEventIngress
       /** Dedicated USB listener for an existing camera. No pairing or other device profiles. */
       pairedPineacamOnly?: boolean
     } = {},
@@ -218,6 +221,17 @@ export class LanGatewayServer {
       void this.options.formulaIngress.handleEventHttp(req, res)
       return
     }
+    if (this.options.deviceEvents && url.pathname === '/lan/events') {
+      void this.options.deviceEvents.handleEventHttp(req, res)
+      return
+    }
+    if (this.options.deviceEvents && url.pathname.startsWith('/lan/events/')) {
+      const eventType = url.pathname.slice('/lan/events/'.length)
+      if (isValidEventTypeSlug(eventType)) {
+        void this.options.deviceEvents.handleEventHttp(req, res, eventType)
+        return
+      }
+    }
     if (this.options.pineacam && this.config.certFile && req.method === 'POST' && req.url === '/lan/frames') {
       void this.options.pineacam.upload(req, res, () => {
         const record = this.registry.authenticateInboundToken(extractBearer(req))
@@ -232,6 +246,7 @@ export class LanGatewayServer {
         serverId: this.registry.serverId,
         wsPath: '/lan/ws',
         ...(this.options.harnessMcp ? { mcpPath: '/lan/mcp' } : {}),
+        ...(this.options.deviceEvents ? { eventPath: '/lan/events' } : {}),
         ...(this.options.formulaIngress?.enabled ? { formulaStreamPath: '/lan/stream/formula' } : {}),
         ...(this.options.formulaIngress ? { formulaEventPath: '/lan/events/formula' } : {}),
         tls: !!this.config.certFile,
@@ -432,7 +447,7 @@ export class LanGatewayServer {
           return
         }
         const surfaces = Array.isArray(message.surfaces)
-          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice')
+          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice' || s === 'vision')
           : undefined
         activateDevice(record.id, record.displayName, surfaces)
         return
@@ -442,7 +457,7 @@ export class LanGatewayServer {
         if (authenticatedId) return
         cancelPairing?.()
         const surfaces: DeviceSurface[] = cam ? ['pineacam'] : Array.isArray(message.surfaces)
-          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice')
+          ? message.surfaces.filter((s): s is DeviceSurface => s === 'voice' || s === 'vision')
           : ['voice' as const]
         try {
           const pairing = this.registry.requestPairing({
